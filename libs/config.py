@@ -28,6 +28,12 @@ DEFAULT_CONTENT_SUBDIR = "01-内容"
 DEFAULT_MINIMAX_BASE_URL = "https://api.minimax.chat/v1"
 DEFAULT_MINIMAX_MODEL = "MiniMax-M2.7"
 
+TRANSCRIPT_SOURCE_PANEL = "panel"
+TRANSCRIPT_SOURCE_YTDLP = "ytdlp"
+DEFAULT_TRANSCRIPT_SOURCES: Tuple[str, ...] = (TRANSCRIPT_SOURCE_PANEL, TRANSCRIPT_SOURCE_YTDLP)
+VALID_TRANSCRIPT_SOURCES = frozenset(DEFAULT_TRANSCRIPT_SOURCES)
+DEFAULT_YOUTUBE_BASE_URL = "https://www.youtube.com"
+
 # ASR defaults (also referenced by libs.transcript)
 DEFAULT_ASR_BROWSER_EXECUTABLE = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 DEFAULT_ASR_MODEL = "small"
@@ -54,6 +60,8 @@ class AppConfig:
     default_limit: int
     minimax_base_url: str
     minimax_model: str
+    subtitle_sources: Tuple[str, ...] = DEFAULT_TRANSCRIPT_SOURCES
+    youtube_base_url: str = DEFAULT_YOUTUBE_BASE_URL
 
     @property
     def content_root(self) -> Path:
@@ -106,6 +114,17 @@ class SubtitleOption:
 def sanitize_filename(name: str, max_length: int = 50) -> str:
     """Clean illegal characters from filename."""
     return re.sub(r'[<>:"/\\|?*]', '_', name)[:max_length]
+
+
+def parse_transcript_sources(raw: str) -> Tuple[str, ...]:
+    """Parse a comma-separated subtitle source order, validating every entry."""
+    sources = tuple(part.strip() for part in raw.split(',') if part.strip())
+    if not sources:
+        raise ValueError('字幕来源不能为空')
+    unknown = [source for source in sources if source not in VALID_TRANSCRIPT_SOURCES]
+    if unknown:
+        raise ValueError(f'未知的字幕来源: {", ".join(unknown)}')
+    return sources
 
 
 def get_env_path(name: str, default: Path) -> Path:
@@ -172,6 +191,8 @@ def build_channel_context(
 
 def load_config() -> AppConfig:
     """Load application configuration from environment variables."""
+    raw_sources = os.environ.get('YTSUBMD_TRANSCRIPT_SOURCE', '').strip()
+    subtitle_sources = parse_transcript_sources(raw_sources) if raw_sources else DEFAULT_TRANSCRIPT_SOURCES
     return AppConfig(
         base_dir=get_env_path('YTSUBMD_BASE_DIR', DEFAULT_BASE_DIR),
         content_subdir=os.environ.get('YTSUBMD_CONTENT_SUBDIR', DEFAULT_CONTENT_SUBDIR).strip() or DEFAULT_CONTENT_SUBDIR,
@@ -180,6 +201,11 @@ def load_config() -> AppConfig:
         default_limit=int(os.environ.get('YTSUBMD_DEFAULT_LIMIT', str(DEFAULT_LIMIT)).strip() or DEFAULT_LIMIT),
         minimax_base_url=os.environ.get('MINIMAX_BASE_URL', DEFAULT_MINIMAX_BASE_URL).strip() or DEFAULT_MINIMAX_BASE_URL,
         minimax_model=os.environ.get('MINIMAX_MODEL', DEFAULT_MINIMAX_MODEL).strip() or DEFAULT_MINIMAX_MODEL,
+        subtitle_sources=subtitle_sources,
+        youtube_base_url=(
+            os.environ.get('YTSUBMD_YOUTUBE_BASE_URL', DEFAULT_YOUTUBE_BASE_URL).strip()
+            or DEFAULT_YOUTUBE_BASE_URL
+        ),
     )
 
 
