@@ -1,0 +1,73 @@
+{
+  "content": {
+    "engagementPanelSectionListRenderer": {
+      "panelIdentifier": "PAmodern_transcript_view",
+      "content": {
+        "sectionListRenderer": {
+          "contents": [
+            {
+              "itemSectionRenderer": {
+                "sectionIdentifier": "transcript-section-1",
+                "contents": [
+                  {
+                    "macroMarkersPanelItemViewModel": {
+                      "item": {
+                        "timelineItemViewModel": {
+                          "contentItems": [
+                            {
+                              "transcriptSegmentViewModel": {
+                                "timestamp": "0:00",
+                                "simpleText": "第一句"
+                              }
+                            },
+                            {
+                              "timelineChapterViewModel": {
+                                "title": {
+                                  "simpleText": "章节一"
+                                },
+                                "timestamp": "0:03"
+                              }
+                            },
+                            {
+                              "transcriptSegmentViewModel": {
+                                "timestamp": "0:05",
+                                "simpleText": "第二句"
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "itemSectionRenderer": {
+                "sectionIdentifier": "transcript-section-2",
+                "contents": [
+                  {
+                    "macroMarkersPanelItemViewModel": {
+                      "item": {
+                        "timelineItemViewModel": {
+                          "contentItems": [
+                            {
+                              "transcriptSegmentViewModel": {
+                                "timestamp": "1:00",
+                                "simpleText": "第二段"
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

@@ -26,8 +26,11 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from dataclasses import replace
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
+
+import httpx
 
 # ---------------------------------------------------------------------------
 # Import shared libraries (extracted from this file)
@@ -43,6 +46,8 @@ from libs.config import (
     DEFAULT_CONTENT_SUBDIR,
     DEFAULT_MINIMAX_BASE_URL,
     DEFAULT_MINIMAX_MODEL,
+    TRANSCRIPT_SOURCE_PANEL,
+    TRANSCRIPT_SOURCE_YTDLP,
     DEFAULT_ASR_BROWSER_EXECUTABLE,
     DEFAULT_ASR_MODEL,
     DEFAULT_ASR_CAPTURE_SECONDS,
@@ -60,11 +65,15 @@ from libs.config import (
     get_env_path,
     get_video_dates,
     load_config,
+    parse_transcript_sources,
     sanitize_filename,
 )
 from libs.transcript import (
+    PANEL_HTTP_TIMEOUT_SECONDS,
     build_cookie_args,
+    detect_language,
     download_subtitle,
+    fetch_panel_transcript,
     get_available_subtitles,
     prepare_subtitle_text,
     cleanup_downloaded_subtitle,
@@ -1113,6 +1122,120 @@ def process_video_with_asr_fallback(
     return True
 
 
+def parse_transcript_sources_arg(raw: str) -> Tuple[str, ...]:
+    """Argparse adapter around the shared subtitle source parser."""
+    try:
+        return parse_transcript_sources(raw)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error)) from error
+
+
+def fetch_panel_subtitle(video_id: str, youtube_base_url: str) -> Tuple[str, str]:
+    """Fetch the panel transcript and detect its language."""
+    with httpx.Client(timeout=PANEL_HTTP_TIMEOUT_SECONDS) as client:
+        text = fetch_panel_transcript(video_id, youtube_base_url, client)
+    if not text:
+        return "", ""
+    return text, detect_language(text)
+
+
+def choose_downloadable_subtitle(
+    video_id: str,
+    cookies_file: Optional[str],
+    cookies_from_browser: Optional[str],
+) -> Optional[SubtitleOption]:
+    """List yt-dlp subtitles and pick the preferred one."""
+    options = get_available_subtitles(video_id, cookies_file, cookies_from_browser)
+    chosen = choose_subtitle_option(options)
+    if chosen:
+        print(f"   使用字幕: {chosen.code}")
+    return chosen
+
+
+def fetch_ytdlp_subtitle(
+    video_id: str,
+    context: ChannelContext,
+    option: SubtitleOption,
+    cookies_file: Optional[str],
+    cookies_from_browser: Optional[str],
+) -> Tuple[str, str]:
+    """Download and clean one yt-dlp subtitle track."""
+    subtitle_path = download_subtitle(
+        video_id,
+        context,
+        option,
+        cookies_file=cookies_file,
+        cookies_from_browser=cookies_from_browser,
+    )
+    if not subtitle_path:
+        print(f"   ❌ 字幕下载失败")
+        return "", ""
+    try:
+        text = prepare_subtitle_text(subtitle_path)
+    finally:
+        cleanup_downloaded_subtitle(subtitle_path)
+    if not text:
+        print(f"   ❌ 字幕清洗失败")
+        return "", ""
+    return text, option.code
+
+
+def acquire_from_source(
+    source: str,
+    video_id: str,
+    context: ChannelContext,
+    config: AppConfig,
+    cookies_file: Optional[str],
+    cookies_from_browser: Optional[str],
+) -> Tuple[str, str]:
+    """Try one subtitle source and return its text and language."""
+    if source == TRANSCRIPT_SOURCE_PANEL:
+        return fetch_panel_subtitle(video_id, config.youtube_base_url)
+    if source == TRANSCRIPT_SOURCE_YTDLP:
+        option = choose_downloadable_subtitle(video_id, cookies_file, cookies_from_browser)
+        if option is None:
+            return "", ""
+        return fetch_ytdlp_subtitle(video_id, context, option, cookies_file, cookies_from_browser)
+    return "", ""
+
+
+def acquire_subtitle_text(
+    video_id: str,
+    context: ChannelContext,
+    config: AppConfig,
+    cookies_file: Optional[str],
+    cookies_from_browser: Optional[str],
+) -> Tuple[str, str]:
+    """Walk the configured source order until one returns a transcript."""
+    for source in config.subtitle_sources:
+        text, language = acquire_from_source(
+            source, video_id, context, config, cookies_file, cookies_from_browser
+        )
+        if text:
+            return text, language
+    return "", ""
+
+
+def preview_subtitle_sources(
+    video_id: str,
+    config: AppConfig,
+    cookies_file: Optional[str],
+    cookies_from_browser: Optional[str],
+) -> bool:
+    """Dry-run check: list yt-dlp subtitles, never request the panel."""
+    panel_enabled = TRANSCRIPT_SOURCE_PANEL in config.subtitle_sources
+    if panel_enabled:
+        print("   🔍 预览模式：面板字幕路径已启用，跳过请求")
+    if TRANSCRIPT_SOURCE_YTDLP not in config.subtitle_sources:
+        return True
+    option = choose_downloadable_subtitle(video_id, cookies_file, cookies_from_browser)
+    if option or panel_enabled:
+        print("   🔍 预览模式，跳过下载")
+        return True
+    print("   ⚠️ 无可用字幕")
+    return False
+
+
 def process_video(
     video: Dict,
     context: ChannelContext,
@@ -1143,49 +1266,14 @@ def process_video(
     if existing_summary and force:
         print(f"   ♻️ 已存在，按 --force 重新处理: {existing_summary.name}")
 
-    subtitle_options = get_available_subtitles(video_id, cookies_file, cookies_from_browser)
-    if not subtitle_options:
-        print(f"   ⚠️ 无可用字幕")
-        return False
-
-    chosen_option = None
-    for opt in sorted(
-        subtitle_options,
-        key=lambda o: (
-            0 if o.code == "zh-Hans" else 1 if o.code == "zh-Hant" else 2 if o.code == "en" else 3,
-            0 if not o.is_auto else 1,
-        ),
-    ):
-        chosen_option = opt
-        break
-
-    if not chosen_option:
-        print(f"   ⚠️ 无可用字幕")
-        return False
-    print(f"   使用字幕: {chosen_option.code}")
-
     if dry_run:
-        print(f"   🔍 预览模式，跳过下载")
-        return True
+        return preview_subtitle_sources(video_id, config, cookies_file, cookies_from_browser)
 
-    subtitle_path = download_subtitle(
-        video_id,
-        context,
-        chosen_option,
-        cookies_file=cookies_file,
-        cookies_from_browser=cookies_from_browser,
+    subtitle_text, language = acquire_subtitle_text(
+        video_id, context, config, cookies_file, cookies_from_browser
     )
-    if not subtitle_path:
-        print(f"   ❌ 字幕下载失败")
-        return False
-
-    try:
-        subtitle_text = prepare_subtitle_text(subtitle_path)
-    finally:
-        cleanup_downloaded_subtitle(subtitle_path)
-
     if not subtitle_text:
-        print(f"   ❌ 字幕清洗失败")
+        print(f"   ⚠️ 无可用字幕")
         return False
 
     formatted_subtitle_text = enhance_subtitle_text(chinese_title, subtitle_text, config)
@@ -1194,7 +1282,7 @@ def process_video(
         video_id,
         chinese_title,
         formatted_subtitle_text,
-        chosen_option.code,
+        language,
         context,
         publish_dates,
         existing_subtitle=existing_subtitle,
@@ -1378,29 +1466,26 @@ def main() -> None:
     parser.add_argument("--channels-file", type=Path, default=None, help="指定 channels.yaml 路径")
     parser.add_argument("--cookies-file", help="YouTube cookies 文件路径")
     parser.add_argument("--cookies-from-browser", help="从浏览器读取 cookies")
+    parser.add_argument(
+        "--transcript-source",
+        type=parse_transcript_sources_arg,
+        default=None,
+        help="字幕来源顺序，逗号分隔（panel,ytdlp）；默认读 YTSUBMD_TRANSCRIPT_SOURCE 或 panel,ytdlp",
+    )
 
     args = parser.parse_args()
 
     if args.base_dir:
-        config = AppConfig(
+        config = replace(
+            config,
             base_dir=Path(args.base_dir).expanduser(),
             content_subdir=args.content_subdir or config.content_subdir,
-            default_channel_url=config.default_channel_url,
-            default_channel_name=config.default_channel_name,
-            default_limit=config.default_limit,
-            minimax_base_url=config.minimax_base_url,
-            minimax_model=config.minimax_model,
         )
     elif args.content_subdir:
-        config = AppConfig(
-            base_dir=config.base_dir,
-            content_subdir=args.content_subdir,
-            default_channel_url=config.default_channel_url,
-            default_channel_name=config.default_channel_name,
-            default_limit=config.default_limit,
-            minimax_base_url=config.minimax_base_url,
-            minimax_model=config.minimax_model,
-        )
+        config = replace(config, content_subdir=args.content_subdir)
+
+    if args.transcript_source is not None:
+        config = replace(config, subtitle_sources=args.transcript_source)
 
     cookies_file = args.cookies_file or os.environ.get("YTSUBMD_COOKIES_FILE", "").strip() or None
     cookies_from_browser = (
