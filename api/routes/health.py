@@ -1,4 +1,5 @@
-from fastapi import APIRouter, JSONResponse
+from fastapi import APIRouter
+from fastapi.responses import JSONResponse
 
 router = APIRouter()
 
