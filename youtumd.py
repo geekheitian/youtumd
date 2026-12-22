@@ -82,13 +82,17 @@ from libs.transcript import (
 )
 from libs.transcript._utils import run_command
 from libs.ai import (
+    call_deepseek,
     call_minimax,
+    enhance_subtitle_text_with_deepseek,
     generate_summary_with_dashscope,
+    generate_summary_with_deepseek,
     generate_summary_with_minimax,
     sanitize_summary_text,
     preserves_enough_content,
     split_text_for_model,
     strip_reasoning_markup,
+    translate_subtitle_to_chinese,
 )
 
 from subscriptions import Glossary
@@ -939,7 +943,11 @@ def enhance_subtitle_text_with_minimax(title: str, subtitle_text: str, config: A
 
 
 def enhance_subtitle_text(title: str, subtitle_text: str, config: AppConfig) -> str:
-    """优化字幕可读性，失败时回退到基础清洗文本"""
+    """优化字幕可读性，优先 DeepSeek，回退 MiniMax，再回退基础清洗"""
+    enhanced_text = enhance_subtitle_text_with_deepseek(title, subtitle_text)
+    if enhanced_text:
+        return enhanced_text
+
     enhanced_text = enhance_subtitle_text_with_minimax(title, subtitle_text, config)
     if enhanced_text:
         return enhanced_text
@@ -960,7 +968,11 @@ def generate_summary(
     config: AppConfig,
     publish_dates: Dict[str, str],
 ) -> str:
-    """生成视频摘要，优先使用 MiniMax，其次 DashScope"""
+    """生成视频摘要，优先 DeepSeek，其次 MiniMax，再 DashScope"""
+    summary_text = generate_summary_with_deepseek(title, subtitle_text)
+    if summary_text:
+        return build_summary_markdown(title, video_id, summary_text, 'DeepSeek', context, publish_dates)
+
     summary_text = generate_summary_with_minimax(title, subtitle_text, config)
     if summary_text:
         return build_summary_markdown(title, video_id, summary_text, 'MiniMax', context, publish_dates)
@@ -1240,6 +1252,108 @@ def preview_subtitle_sources(
         return True
     print("   ⚠️ 无可用字幕")
     return False
+
+
+def process_video_with_translate(
+    video: Dict,
+    context: ChannelContext,
+    config: AppConfig,
+    dry_run: bool = False,
+    force: bool = False,
+    cookies_file: Optional[str] = None,
+    cookies_from_browser: Optional[str] = None,
+) -> bool:
+    """处理单个视频：下载 en 字幕 → MiniMax 翻译中文 → 生成摘要。"""
+    video_id = video['id']
+    title = video['title']
+    publish_dates = get_video_dates(video.get('upload_date', ''))
+
+    print(f"\n📹 处理（翻译模式）: {title}")
+
+    chinese_title = translate_to_chinese(title)
+    if chinese_title != title:
+        print(f"   📝 翻译标题: {title} → {chinese_title}")
+    else:
+        print(f"   📝 使用原标题")
+
+    existing_summary = find_existing_summary(video_id, context)
+    existing_subtitle = find_existing_subtitle(video_id, context)
+    if existing_summary and not force:
+        print(f"   ⏭️ 已存在，跳过: {existing_summary.name}")
+        return False
+    if existing_summary and force:
+        print(f"   ♻️ 已存在，按 --force 重新处理: {existing_summary.name}")
+
+    subtitle_options = get_available_subtitles(video_id, cookies_file, cookies_from_browser)
+    if not subtitle_options:
+        print(f"   ⚠️ 无可用字幕")
+        return False
+
+    # 优先选择 en 字幕用于翻译
+    chosen_option = None
+    for opt in sorted(
+        subtitle_options,
+        key=lambda o: (
+            0 if o.code == "en" else 1 if o.code == "zh-Hans" else 2 if o.code == "zh-Hant" else 3,
+            0 if not o.is_auto else 1,
+        ),
+    ):
+        chosen_option = opt
+        break
+
+    if not chosen_option:
+        print(f"   ⚠️ 无可用字幕")
+        return False
+    print(f"   使用字幕: {chosen_option.code}")
+
+    if dry_run:
+        print(f"   🔍 预览模式，跳过下载")
+        return True
+
+    subtitle_path = download_subtitle(
+        video_id,
+        context,
+        chosen_option,
+        cookies_file=cookies_file,
+        cookies_from_browser=cookies_from_browser,
+    )
+    if not subtitle_path:
+        print(f"   ❌ 字幕下载失败")
+        return False
+
+    try:
+        subtitle_text = prepare_subtitle_text(subtitle_path)
+    finally:
+        cleanup_downloaded_subtitle(subtitle_path)
+
+    if not subtitle_text:
+        print(f"   ❌ 字幕清洗失败")
+        return False
+
+    # 下载 en 字幕 → MiniMax 翻译 → 中文摘要
+    translated_text = translate_subtitle_to_chinese(subtitle_text, config)
+    if not translated_text:
+        print(f"   ❌ 字幕翻译失败")
+        return False
+
+    # 对中文翻译结果做标点/分段优化
+    formatted_subtitle_text = enhance_subtitle_text(chinese_title, translated_text, config)
+
+    # 保存中文翻译字幕
+    convert_subtitle_to_md(
+        video_id,
+        chinese_title,
+        formatted_subtitle_text,
+        'translate-zh',
+        context,
+        publish_dates,
+        existing_subtitle=existing_subtitle,
+    )
+
+    summary = generate_summary(chinese_title, video_id, formatted_subtitle_text, context, config, publish_dates)
+    save_summary(chinese_title, video_id, summary, context, publish_dates, existing_summary=existing_summary)
+    return True
+
 
 
 def process_video(

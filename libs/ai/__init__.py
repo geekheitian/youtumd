@@ -9,5 +9,11 @@ from libs.ai.minimax import (
     call_minimax,
     generate_summary_with_minimax,
     sanitize_summary_text,
+    translate_subtitle_to_chinese,
 )
 from libs.ai.dashscope import generate_summary_with_dashscope
+from libs.ai.deepseek import (
+    call_deepseek,
+    enhance_subtitle_text_with_deepseek,
+    generate_summary_with_deepseek,
+)
