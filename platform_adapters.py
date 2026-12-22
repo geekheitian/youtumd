@@ -66,6 +66,16 @@ class YoutubeAdapter:
                 cookies_file=subscription.cookies_file,
                 cookies_from_browser=subscription.cookies_from_browser,
             )
+        if subscription.subtitle_strategy == 'translate':
+            return youtube_tool.process_video_with_translate(
+                video,
+                context,
+                config,
+                dry_run=dry_run,
+                force=force,
+                cookies_file=subscription.cookies_file,
+                cookies_from_browser=subscription.cookies_from_browser,
+            )
         return youtube_tool.process_video(
             video,
             context,
@@ -176,8 +186,8 @@ ADAPTERS: Dict[str, PlatformAdapter] = {
 }
 
 
-def get_adapter(platform: str) -> PlatformAdapter:
-    normalized = platform.strip().lower()
+def get_adapter(platform) -> PlatformAdapter:
+    normalized = str(platform).strip().lower()
     adapter = ADAPTERS.get(normalized)
     if adapter is None:
         raise ValueError(f'不支持的平台: {platform}')
