@@ -270,14 +270,14 @@ en English vtt
 
     @mock.patch('youtumd.call_minimax')
     def test_correct_asr_text_includes_glossary_hint(self, mock_call_minimax):
-        mock_call_minimax.return_value = '纠错后的文本'
+        mock_call_minimax.return_value = 'OpenAI 发布了新模型'
         glossary = Glossary(
             preferred_terms=['OpenAI'],
             alias_map={'Open AI': 'OpenAI'},
             keep_original=['OpenAI'],
         )
         corrected = tool.correct_asr_text('测试标题', 'Open AI 发布了新模型', self.make_config(Path('/tmp')), glossary)
-        self.assertEqual(corrected, '纠错后的文本')
+        self.assertEqual(corrected, 'OpenAI 发布了新模型')
         prompt = mock_call_minimax.call_args.kwargs['prompt']
         self.assertIn('术语提示：', prompt)
         self.assertIn('Open AI -> OpenAI', prompt)

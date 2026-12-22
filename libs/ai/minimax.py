@@ -44,6 +44,45 @@ def sanitize_summary_text(summary_text: str) -> str:
     return cleaned
 
 
+def _handle_retriable_error(
+    error_code: Optional[int],
+    error_detail: str,
+    config: AppConfig,
+    prompt: str,
+    system_prompt: str,
+    max_tokens: int,
+    temperature: float,
+    timeout: int,
+) -> Optional[str]:
+    """Handle retriable errors (429, timeout, URLError) with zh-Hans model fallback.
+
+    Bug 5 fix: Previously only 429 had fallback; now timeout and URLError also retry
+    with the zh-Hans model before giving up.
+    """
+    # Only retry with zh-Hans if not already on that model
+    if config.minimax_model != 'zh-Hans':
+        print(f"   ⚠️ MiniMax 请求失败 (HTTP {error_code}, {error_detail})，尝试降级到 zh-Hans 模型...")
+        fallback_config = AppConfig(
+            base_dir=config.base_dir,
+            content_subdir=config.content_subdir,
+            default_channel_url=config.default_channel_url,
+            default_channel_name=config.default_channel_name,
+            default_limit=config.default_limit,
+            minimax_base_url=config.minimax_base_url,
+            minimax_model='zh-Hans',
+        )
+        return call_minimax(
+            prompt=prompt,
+            config=fallback_config,
+            system_prompt=system_prompt,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            timeout=timeout,
+        )
+    print(f"   ⚠️ MiniMax 请求失败: HTTP {error_code} - {error_detail}")
+    return None
+
+
 def call_minimax(
     prompt: str,
     config: AppConfig,
@@ -82,14 +121,13 @@ def call_minimax(
             data = json.loads(response.read().decode('utf-8'))
     except urllib.error.HTTPError as error:
         body = error.read().decode('utf-8', errors='replace')
-        print(f"   ⚠️ MiniMax 请求失败: HTTP {error.code} - {body[:200]}")
-        return None
+        return _handle_retriable_error(error.code, body, config, prompt, system_prompt, max_tokens, temperature, timeout)
     except urllib.error.URLError as error:
         print(f"   ⚠️ MiniMax 连接失败: {error.reason}")
-        return None
+        return _handle_retriable_error(None, error.reason, config, prompt, system_prompt, max_tokens, temperature, timeout)
     except TimeoutError:
         print("   ⚠️ MiniMax 请求超时")
-        return None
+        return _handle_retriable_error(None, 'timeout', config, prompt, system_prompt, max_tokens, temperature, timeout)
     except json.JSONDecodeError as error:
         print(f"   ⚠️ MiniMax 响应解析失败: {error}")
         return None
@@ -145,7 +183,7 @@ def generate_summary_with_minimax(
         prompt=prompt,
         config=config,
         system_prompt='你是一个专业的视频内容分析师。',
-        max_tokens=1200,
+        max_tokens=2200,
         temperature=0.4,
     )
     if not summary_text:
