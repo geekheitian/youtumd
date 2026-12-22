@@ -23,9 +23,11 @@ def create_app(config: Optional[RuntimeConfig] = None) -> Any:
         )
     runtime = config or load_runtime_config()
 
+    from libs.version import get_package_version
+
     app = FastAPI(
         title="youtube-submd API MVP",
-        version="0.1.0",
+        version=get_package_version(),
         docs_url="/docs",
         openapi_url="/openapi.json",
     )
