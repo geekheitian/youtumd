@@ -27,6 +27,7 @@ def download_subtitle(
             "--write-auto-subs" if option.is_auto else "--write-subs",
             "--sub-lang", option.code,
             "--skip-download",
+            "--remote-components", "ejs:github",
             "-o", str(context.subtitles_dir / f"{video_id}"),
             f"https://www.youtube.com/watch?v={video_id}",
         ]
