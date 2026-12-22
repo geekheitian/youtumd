@@ -1576,6 +1576,11 @@ def main() -> None:
     config = load_config()
 
     parser = argparse.ArgumentParser(description="YouTube 视频字幕摘要工具")
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"%(prog)s {__import__('libs.version', fromlist=['get_package_version']).get_package_version()}",
+    )
     parser.add_argument("--channel", "-c", default=config.default_channel_url, help="YouTube 频道 URL")
     parser.add_argument("--limit", "-l", type=int, default=config.default_limit, help="处理视频数量")
     parser.add_argument("--base-dir", help="覆盖输出根目录")
