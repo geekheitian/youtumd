@@ -88,11 +88,11 @@ class ChannelContext:
 
     @property
     def subtitles_dir(self) -> Path:
-        return self.channel_dir / "字幕"
+        return self.channel_dir / '字幕'
 
     @property
     def summaries_dir(self) -> Path:
-        return self.channel_dir / "摘要"
+        return self.channel_dir / '摘要'
 
     @property
     def tag_name(self) -> str:
@@ -195,7 +195,7 @@ def load_config() -> AppConfig:
     subtitle_sources = parse_transcript_sources(raw_sources) if raw_sources else DEFAULT_TRANSCRIPT_SOURCES
     return AppConfig(
         base_dir=get_env_path('YTSUBMD_BASE_DIR', DEFAULT_BASE_DIR),
-        content_subdir=os.environ.get('YTSUBMD_CONTENT_SUBDIR', DEFAULT_CONTENT_SUBDIR).strip() or DEFAULT_CONTENT_SUBDIR,
+        content_subdir=os.environ.get('YTSUBMD_CONTENT_SUBDIR', DEFAULT_CONTENT_SUBDIR).strip(),
         default_channel_url=os.environ.get('YTSUBMD_DEFAULT_CHANNEL_URL', DEFAULT_CHANNEL).strip() or DEFAULT_CHANNEL,
         default_channel_name=os.environ.get('YTSUBMD_DEFAULT_CHANNEL_NAME', DEFAULT_CHANNEL_NAME).strip() or DEFAULT_CHANNEL_NAME,
         default_limit=int(os.environ.get('YTSUBMD_DEFAULT_LIMIT', str(DEFAULT_LIMIT)).strip() or DEFAULT_LIMIT),
