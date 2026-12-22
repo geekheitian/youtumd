@@ -22,6 +22,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.error
@@ -832,13 +833,17 @@ ASR 文本：
         prompt=prompt,
         config=config,
         system_prompt='你是一个专业的中文视频字幕校对编辑。',
-        max_tokens=2200,
+        max_tokens=12000,
         temperature=0.1,
         timeout=120,
     )
     if corrected:
-        print("   ✍️ 已完成 ASR 纠错")
-        return corrected.strip()
+        corrected = strip_reasoning_markup(corrected).strip()
+        if preserves_enough_content(asr_text, corrected, min_ratio=0.85):
+            print("   ✍️ 已完成 ASR 纠错")
+            return corrected
+        print("   ⚠️ ASR 纠错后信息量缩水，保留原始转写文本")
+        return asr_text
     print("   ⚠️ ASR 纠错不可用，使用原始转写文本")
     return asr_text
 
@@ -877,7 +882,8 @@ def enhance_subtitle_chunk_with_minimax(
         timeout=120,
     )
     if enhanced_chunk:
-        enhanced_chunk = enhanced_chunk.strip()
+        # Bug 6: VTT timing tag 残留（如 "<00:03:27>"）→ 清理后再做内容保真度检查
+        enhanced_chunk = strip_reasoning_markup(enhanced_chunk).strip()
         if preserves_enough_content(chunk, enhanced_chunk):
             return [enhanced_chunk]
         print(f"   ⚠️ 片段 {chunk_label} 增强后信息量缩水明显，保留原始片段")
