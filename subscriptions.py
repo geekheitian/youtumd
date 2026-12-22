@@ -180,7 +180,7 @@ def _normalize_items(items: List[Dict[str, object]]) -> List[Subscription]:
         except ValueError:
             limit = 5
         subtitle_strategy = _as_optional_string(item.get('subtitle_strategy')) or 'native'
-        if subtitle_strategy not in ('native', 'asr_fallback'):
+        if subtitle_strategy not in ('native', 'asr_fallback', 'translate'):
             subtitle_strategy = 'native'
 
         result.append(

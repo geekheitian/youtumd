@@ -7,6 +7,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional
 
+from dotenv import load_dotenv
+load_dotenv()  # 加载 .env 中的 MINIMAX_API_KEY 等变量
+
 import youtumd as shared
 from platform_adapters import get_adapter
 from subscription_status import STATUS_HTML_PATH, STATUS_JSON_PATH, load_status, write_status, write_status_html
@@ -148,7 +151,6 @@ def rebuild_status_html(status_json_path: Path, status_html_path: Path) -> None:
 
 
 def main() -> None:
-    shared.load_dotenv()
     args = parse_args()
     if args.write_status_only:
         rebuild_status_html(args.status_json, args.status_html)

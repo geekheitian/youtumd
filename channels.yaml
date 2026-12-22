@@ -18,6 +18,11 @@ channels:
     limit: 3
     enabled: true
 
+  - name: Jeff Su
+    url: https://www.youtube.com/@JeffSu/videos
+    limit: 5
+    enabled: true
+
   # 在下面添加更多频道，例如：
   # - name: YC Startup School
   #   url: https://www.youtube.com/@ycombinator/videos

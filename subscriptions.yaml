@@ -62,8 +62,9 @@ subscriptions:
     cookies_from_browser: chrome
     # cookies_file: /path/to/bilibili.cookies.txt
 
-  - platform: douyin
-    name: 抖音精选
-    url: https://www.douyin.com/
-    limit: 3
-    enabled: false
+  - platform: youtube
+    name: Jeff Su
+    url: https://www.youtube.com/@JeffSu/videos
+    limit: 5
+    enabled: true
+    subtitle_strategy: translate
