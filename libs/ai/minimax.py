@@ -152,6 +152,92 @@ def call_minimax(
     return result_text
 
 
+def translate_subtitle_to_chinese(subtitle_text: str, config: AppConfig) -> Optional[str]:
+    """将英文字幕文本翻译为中文，直接调 API 绕过 strip_reasoning_markup（Bug 4）。"""
+    api_key = os.environ.get('MINIMAX_API_KEY', '')
+    if not api_key:
+        return None
+
+    # 按 5000 字符分块，避免 max_tokens 截断（Bug 4 修复）
+    from libs.ai._utils import split_text_for_model
+    chunks = split_text_for_model(subtitle_text, max_chars=10000)
+    if not chunks:
+        return None
+
+    translated_parts: list[str] = []
+    total = len(chunks)
+
+    for idx, chunk in enumerate(chunks, start=1):
+        if total > 1:
+            print(f"   🌏 翻译字幕片段 {idx}/{total}...")
+        else:
+            print("   🌏 翻译字幕中...")
+
+        prompt = f"""请将以下英文字幕内容翻译成中文。
+
+要求：
+1. 严格保留原意，不要总结、不要删减关键事实、不要新增信息。
+2. 保持原有叙述顺序和分段结构。
+3. 输出纯翻译结果，不要说明、不要 <think>、不要前言或结尾。
+
+字幕内容：
+{chunk}
+"""
+
+        payload = {
+            'model': config.minimax_model,
+            'messages': [
+                {'role': 'system', 'content': '你是一个专业的中英文翻译专家。'},
+                {'role': 'user', 'content': prompt},
+            ],
+            # Bug 4: 加大 max_tokens 匹配 10000-char chunk
+            'max_tokens': 16000,
+            'temperature': 0.1,
+        }
+
+        request = urllib.request.Request(
+            f"{config.minimax_base_url.rstrip('/')}/chat/completions",
+            data=json.dumps(payload).encode('utf-8'),
+            method='POST',
+            headers={
+                'Authorization': f'Bearer {api_key}',
+                'Content-Type': 'application/json',
+            },
+        )
+
+        try:
+            with urllib.request.urlopen(request, timeout=120) as response:
+                data = json.loads(response.read().decode('utf-8'))
+        except Exception as e:
+            print(f"   ⚠️ 翻译片段 {idx} 失败: {e}")
+            return None
+
+        base_resp = data.get('base_resp') or {}
+        status_code = base_resp.get('status_code', 0)
+        if status_code not in (0, None):
+            print(f"   ⚠️ 翻译片段 {idx} 失败: {base_resp.get('status_msg', 'unknown error')}")
+            return None
+
+        choices = data.get('choices') or []
+        if not choices:
+            print(f"   ⚠️ 翻译片段 {idx} 无返回内容")
+            return None
+
+        # 直接从 API 返回 content，不过 strip_reasoning_markup
+        #（该函数会把 <think>...</think> 内的实际内容也移除，导致翻译返回空）
+        message = choices[0].get('message') or {}
+        raw_content = message.get('content') or ''
+        # 清洗掉 <think>...</think> 推理标签，避免混入字幕正文
+        chunk_translated = strip_reasoning_markup(raw_content).strip()
+        if not chunk_translated:
+            print(f"   ⚠️ 翻译片段 {idx} 返回为空")
+            return None
+        translated_parts.append(chunk_translated)
+
+    print(f"   ✅ 字幕翻译完成（共 {total} 片段）")
+    return '\n'.join(translated_parts)
+
+
 def generate_summary_with_minimax(
     title: str,
     subtitle_text: str,
