@@ -321,6 +321,12 @@ def get_available_subtitles(
         language = stripped.split()[0]
         if language.lower() == "danmaku":
             continue
+        # 过滤掉路径类噪音（如 /opt/homebrew/... 来自 yt-dlp 警告）
+        if "/" in language or "\\" in language or language.endswith(".py"):
+            continue
+        # 过滤 Python 模块/函数噪音（如 warnings.warn(、Error:）
+        if "." in language or language.startswith("Error") or language.endswith("("):
+            continue
         subtitles.append(language)
 
     return subtitles
@@ -473,9 +479,7 @@ created: {publish_dates['compact']}
 # {title}
 
 {subtitle_text}
-
----
-*字幕由 {context.name} 工具自动提取*"""
+"""
     try:
         md_path.write_text(md_content, encoding="utf-8")
     except OSError as error:
@@ -524,10 +528,6 @@ tags:
 ## 结构化摘要
 
 {summary_text}
-
----
-
-*此摘要由 {context.name} 视频摘要工具自动生成（{provider_name}）*
 """
 
 
@@ -617,11 +617,8 @@ tags:
 ## 字幕预览
 
 {preview}...
-
----
-
-*此摘要由 {context.name} 视频摘要工具自动生成*
 """
+
 
 
 def generate_summary(
