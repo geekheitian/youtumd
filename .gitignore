@@ -38,3 +38,7 @@ status.html
 # 临时文件
 *.tmp
 *.temp
+
+# 本地 cookies 与草稿
+*_cookies.txt
+.sisyphus/
