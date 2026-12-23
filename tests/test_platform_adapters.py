@@ -16,8 +16,6 @@ class PlatformAdaptersTests(unittest.TestCase):
             default_channel_url=tool.DEFAULT_CHANNEL,
             default_channel_name=tool.DEFAULT_CHANNEL_NAME,
             default_limit=1,
-            minimax_base_url=tool.DEFAULT_MINIMAX_BASE_URL,
-            minimax_model=tool.DEFAULT_MINIMAX_MODEL,
         )
 
     @mock.patch('platform_adapters.youtube_tool.process_video', return_value=True)

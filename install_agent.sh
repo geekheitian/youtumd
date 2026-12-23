@@ -48,9 +48,9 @@ if [ ! -f "$ENV_FILE" ]; then
     echo "   ⚠️  未找到 .env 文件，正在创建模板..."
     cat > "$ENV_FILE" << 'EOF'
 # BestPartners 工具 API Key 配置
-# 请填入你的真实 API Key
+# 请填入你的真实 API Key，或在 engines.toml 中配置引擎档案
 
-MINIMAX_API_KEY=your_minimax_api_key_here
+DEEPSEEK_API_KEY=your_deepseek_api_key_here
 # DASHSCOPE_API_KEY=your_dashscope_api_key_here
 # YTSUBMD_BASE_DIR=/path/to/your/obsidian/vault
 EOF
@@ -61,8 +61,8 @@ EOF
     exit 0
 else
     # 检查是否还是模板值
-    if grep -q "your_minimax_api_key_here" "$ENV_FILE" 2>/dev/null; then
-        echo "   ⚠️  .env 文件中还是模板值，请先填入真实的 MINIMAX_API_KEY"
+    if grep -q "your_deepseek_api_key_here" "$ENV_FILE" 2>/dev/null; then
+        echo "   ⚠️  .env 文件中还是模板值，请先填入真实的 DEEPSEEK_API_KEY 或配置 engines.toml"
         echo "   编辑命令：open -a TextEdit '$ENV_FILE'"
         exit 1
     fi

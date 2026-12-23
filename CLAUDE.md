@@ -14,7 +14,7 @@ youtumd.py / bilibili_tool.py    # CLI entry points
    libs/                         # Shared libraries (platform-agnostic)
          ├── config.py            # AppConfig, ChannelContext, SubtitleOption
          ├── transcript/          # Subtitle download & parsing (yt-dlp)
-         └── ai/                  # AI providers (MiniMax, DashScope)
+         └── ai/                  # OpenAI-compatible client, capabilities, DashScope fallback
          ↓
    services/                     # Service layer (API use)
          ├── transcript.py        # YouTubeTranscriptService
@@ -55,14 +55,20 @@ python3 subscription_runner.py --platform youtube --name "BestPartners"
 |------|---------|
 | `subscriptions.yaml` | Multi-platform subscription list (YouTube/Bilibili/Douyin) |
 | `channels.yaml` | Legacy YouTube-only subscription list |
-| `.env` | Runtime secrets (API keys, database URL, Redis URL) |
+| `engines.toml` | Local engine profiles + capability bindings (gitignored, contains keys) |
+| `engines.example.toml` | Template for engine profiles and capability bindings |
+| `.env` | Runtime secrets (database URL, Redis URL, legacy API key overrides) |
 
 ## Key Environment Variables
 
 | Variable | Purpose |
 |----------|---------|
-| `MINIMAX_API_KEY` | Primary AI for summary generation |
-| `DASHSCOPE_API_KEY` | Fallback AI for title translation/summary |
+| `YOUTUMD_ENGINES_FILE` | Optional path to engines.toml (default: repo root) |
+| `YOUTUMD_ENGINE_<PROFILE>_API_KEY` / `_BASE_URL` / `_MODEL` | Override engine profile fields |
+| `YOUTUMD_CAPABILITY_<CAPABILITY>` | Override capability-to-profile binding |
+| `DEEPSEEK_API_KEY` / `DEEPSEEK_BASE_URL` / `DEEPSEEK_MODEL` | Legacy overrides for the `deepseek` profile |
+| `DASHSCOPE_API_KEY` | Fallback AI for summary generation |
+| `YTSUBMD_ASR_*` | Legacy overrides for the `local_asr` profile |
 | `YTSUBMD_BASE_DIR` | Obsidian vault root (default: 第二大脑) |
 | `YTSUBMD_CONTENT_SUBDIR` | Content subdirectory (default: 01-内容) |
 | `DATABASE_URL` | PostgreSQL connection (API workers) |
@@ -70,7 +76,9 @@ python3 subscription_runner.py --platform youtube --name "BestPartners"
 
 ## Core Types
 
-**`AppConfig`** (`libs/config.py`) - Application-level config (base_dir, content_subdir, default_channel_url, minimax_base_url, minimax_model)
+**`AppConfig`** (`libs/config.py`) - Application-level config (base_dir, content_subdir, default_channel_url, default_channel_name, default_limit)
+
+**`EngineProfile` / `EngineRegistry`** (`libs/engines.py`) - Engine profiles parsed from engines.toml with env overrides and capability bindings
 
 **`ChannelContext`** (`libs/config.py`) - Channel-level paths and metadata (url, name, content_root, subtitles_dir, summaries_dir)
 

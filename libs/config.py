@@ -25,8 +25,6 @@ DEFAULT_CHANNEL_NAME = "BestPartners"
 DEFAULT_LIMIT = 10
 DEFAULT_BASE_DIR = Path("/Users/yangkai/Nutstore Files/mba/obsidian/第二大脑")
 DEFAULT_CONTENT_SUBDIR = "01-内容"
-DEFAULT_MINIMAX_BASE_URL = "https://api.minimax.chat/v1"
-DEFAULT_MINIMAX_MODEL = "MiniMax-M2.7"
 
 TRANSCRIPT_SOURCE_PANEL = "panel"
 TRANSCRIPT_SOURCE_YTDLP = "ytdlp"
@@ -58,8 +56,6 @@ class AppConfig:
     default_channel_url: str
     default_channel_name: str
     default_limit: int
-    minimax_base_url: str
-    minimax_model: str
     subtitle_sources: Tuple[str, ...] = DEFAULT_TRANSCRIPT_SOURCES
     youtube_base_url: str = DEFAULT_YOUTUBE_BASE_URL
 
@@ -199,8 +195,6 @@ def load_config() -> AppConfig:
         default_channel_url=os.environ.get('YTSUBMD_DEFAULT_CHANNEL_URL', DEFAULT_CHANNEL).strip() or DEFAULT_CHANNEL,
         default_channel_name=os.environ.get('YTSUBMD_DEFAULT_CHANNEL_NAME', DEFAULT_CHANNEL_NAME).strip() or DEFAULT_CHANNEL_NAME,
         default_limit=int(os.environ.get('YTSUBMD_DEFAULT_LIMIT', str(DEFAULT_LIMIT)).strip() or DEFAULT_LIMIT),
-        minimax_base_url=os.environ.get('MINIMAX_BASE_URL', DEFAULT_MINIMAX_BASE_URL).strip() or DEFAULT_MINIMAX_BASE_URL,
-        minimax_model=os.environ.get('MINIMAX_MODEL', DEFAULT_MINIMAX_MODEL).strip() or DEFAULT_MINIMAX_MODEL,
         subtitle_sources=subtitle_sources,
         youtube_base_url=(
             os.environ.get('YTSUBMD_YOUTUBE_BASE_URL', DEFAULT_YOUTUBE_BASE_URL).strip()

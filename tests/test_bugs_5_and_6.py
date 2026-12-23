@@ -1,133 +1,86 @@
-"""Bug 5 & Bug 6 regression tests.
+"""OpenAI-compatible client error tests and strip_reasoning_markup regression tests.
 
-Bug 5: 429 errors should fallback to DashScope (not just zh-Hans model switch).
-Bug 6: strip_reasoning_markup should not corrupt VTT-like timing content.
+The old provider-specific 429 model switch is gone; the generic client reports
+HTTP errors as None so callers keep their existing fallbacks. strip_reasoning_markup
+must not corrupt VTT-like timing content.
 """
 
-import json
-import tempfile
 import unittest
 import urllib.error
-from pathlib import Path
 from unittest import mock
 
-import youtumd as tool
 from libs.ai._utils import strip_reasoning_markup
-from libs.ai.minimax import call_minimax, AppConfig
+from libs.ai.openai_client import call_openai_result
+from libs.engines import EngineProfile
 
 
-class TestBug5_429Fallback(unittest.TestCase):
-    """Bug 5: 429 should fallback to DashScope, not just switch model."""
+def make_profile(api_key: str = 'fake-key') -> EngineProfile:
+    return EngineProfile(
+        name='deepseek',
+        kind='openai',
+        settings={
+            'base_url': 'https://api.example.test/v1',
+            'model': 'test-model',
+            'api_key': api_key,
+        },
+    )
 
-    def make_config(self, base_dir: Path, model: str = 'MiniMax-M2.7') -> AppConfig:
-        return AppConfig(
-            base_dir=base_dir,
-            content_subdir='01-内容',
-            default_channel_url=tool.DEFAULT_CHANNEL,
-            default_channel_name=tool.DEFAULT_CHANNEL_NAME,
-            default_limit=1,
-            minimax_base_url='https://api.minimax.chat/v1',
-            minimax_model=model,
+
+class OpenAIClientErrorTests(unittest.TestCase):
+    """HTTP failures should return None once so capability fallbacks run."""
+
+    def test_429_returns_none_without_model_switch(self):
+        error = urllib.error.HTTPError(
+            url='https://api.example.test/v1/chat/completions',
+            code=429,
+            msg='Too Many Requests',
+            hdrs={},
+            fp=None,
         )
+        with mock.patch('urllib.request.urlopen', side_effect=error) as mock_urlopen:
+            result = call_openai_result(
+                profile=make_profile(),
+                prompt='test',
+                system_prompt='test',
+                max_tokens=100,
+                temperature=0.1,
+            )
+        self.assertIsNone(result)
+        self.assertEqual(mock_urlopen.call_count, 1)
 
-    def test_429_with_non_minimax_model_should_fallback_to_dashscope(self):
-        """When MiniMax returns 429, call_minimax should return None (no DashScope fallback in call_minimax itself).
+    def test_timeout_returns_none(self):
+        with mock.patch('urllib.request.urlopen', side_effect=TimeoutError('timed out')):
+            result = call_openai_result(
+                profile=make_profile(),
+                prompt='test',
+                system_prompt='test',
+                max_tokens=100,
+                temperature=0.1,
+            )
+        self.assertIsNone(result)
 
-        Note: The real fallback is in generate_summary() which tries DashScope after MiniMax fails.
-        call_minimax itself only handles 429 by switching to zh-Hans model.
-        """
-        with tempfile.TemporaryDirectory() as tmpdir:
-            config = self.make_config(Path(tmpdir), model='MiniMax-M2.7')
+    def test_urlerror_returns_none(self):
+        with mock.patch('urllib.request.urlopen', side_effect=urllib.error.URLError('Connection refused')):
+            result = call_openai_result(
+                profile=make_profile(),
+                prompt='test',
+                system_prompt='test',
+                max_tokens=100,
+                temperature=0.1,
+            )
+        self.assertIsNone(result)
 
-            # Simulate 429 HTTPError
-            with mock.patch.dict('os.environ', {'MINIMAX_API_KEY': 'fake-key'}):
-                with mock.patch('urllib.request.urlopen') as mock_urlopen:
-                    error = urllib.error.HTTPError(
-                        url='https://api.minimax.chat/v1/chat/completions',
-                        code=429,
-                        msg='Too Many Requests',
-                        hdrs={},
-                        fp=None,
-                    )
-                    mock_urlopen.side_effect = error
-
-                    result = call_minimax(
-                        prompt='test',
-                        config=config,
-                        system_prompt='test',
-                        max_tokens=100,
-                        temperature=0.1,
-                    )
-                    # Should attempt zh-Hans fallback but still get 429 → returns None
-                    self.assertIsNone(result)
-
-    def test_429_with_zh_hans_model_should_not_recurse_infinitely(self):
-        """429 with zh-Hans model should return None immediately, not recurse."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            config = self.make_config(Path(tmpdir), model='zh-Hans')
-
-            call_count = 0
-
-            def fake_urlopen(req, **kwargs):
-                nonlocal call_count
-                call_count += 1
-                raise urllib.error.HTTPError(
-                    url='https://api.minimax.chat/v1/chat/completions',
-                    code=429,
-                    msg='Too Many Requests',
-                    hdrs={},
-                    fp=None,
-                )
-
-            with mock.patch.dict('os.environ', {'MINIMAX_API_KEY': 'fake-key'}):
-                with mock.patch('urllib.request.urlopen', side_effect=fake_urlopen):
-                    result = call_minimax(
-                        prompt='test',
-                        config=config,
-                        system_prompt='test',
-                        max_tokens=100,
-                        temperature=0.1,
-                    )
-                    # Should return None, not infinite recursion
-                    self.assertIsNone(result)
-                    # Only called once (didn't try to fallback again)
-                    self.assertEqual(call_count, 1)
-
-    def test_timeout_should_return_none(self):
-        """TimeoutError should return None (currently no fallback for timeout)."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            config = self.make_config(Path(tmpdir))
-
-            with mock.patch.dict('os.environ', {'MINIMAX_API_KEY': 'fake-key'}):
-                with mock.patch('urllib.request.urlopen') as mock_urlopen:
-                    mock_urlopen.side_effect = TimeoutError('timed out')
-
-                    result = call_minimax(
-                        prompt='test',
-                        config=config,
-                        system_prompt='test',
-                        max_tokens=100,
-                        temperature=0.1,
-                    )
-                    self.assertIsNone(result)
-
-    def test_urlerror_should_return_none(self):
-        """URLError (network failure) should return None."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            config = self.make_config(Path(tmpdir))
-
-            with mock.patch.dict('os.environ', {'MINIMAX_API_KEY': 'fake-key'}):
-                with mock.patch('urllib.request.urlopen') as mock_urlopen:
-                    mock_urlopen.side_effect = urllib.error.URLError('Connection refused')
-
-                    result = call_minimax(
-                        prompt='test',
-                        config=config,
-                        system_prompt='test',
-                        max_tokens=100,
-                        temperature=0.1,
-                    )
-                    self.assertIsNone(result)
+    def test_missing_api_key_skips_network_call(self):
+        with mock.patch('urllib.request.urlopen') as mock_urlopen:
+            result = call_openai_result(
+                profile=make_profile(api_key=''),
+                prompt='test',
+                system_prompt='test',
+                max_tokens=100,
+                temperature=0.1,
+            )
+        self.assertIsNone(result)
+        mock_urlopen.assert_not_called()
 
 
 class TestBug6_StripReasoningMarkup(unittest.TestCase):
@@ -184,6 +137,7 @@ class TestBug6_StripReasoningMarkup(unittest.TestCase):
         text = "Result is <safe> <think> <script>alert(1)</script> </think> done"
         result = strip_reasoning_markup(text)
         self.assertEqual(result, 'Result is <safe> done')
+
 
 
 if __name__ == '__main__':

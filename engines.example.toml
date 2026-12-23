@@ -1,0 +1,35 @@
+[engines.deepseek]
+kind = "openai"
+base_url = "https://api.deepseek.com/v1"
+model = "deepseek-v4-flash"
+api_key = "sk-替换成你的key"
+
+# 第二个订阅可以再建一个档案，换订阅只改下面这一行
+# [engines.deepseek-alt]
+# kind = "openai"
+# base_url = "https://api.deepseek.com/v1"
+# model = "deepseek-v4-flash"
+# api_key = "sk-另一个订阅的key"
+
+[engines.local]
+kind = "local_asr"
+python = "/opt/homebrew/bin/python3.11"
+model = "small"
+browser_executable = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+playwright_require = "playwright-core"
+work_dir = ""
+probe_url = "https://www.youtube.com/robots.txt"
+capture_seconds = 45
+warmup_seconds = 3
+max_seconds = 1800
+navigation_timeout_seconds = 60
+capture_retries = 2
+network_timeout_seconds = 15
+
+[capabilities]
+enhance = "deepseek"
+summary = "deepseek"
+translate = "deepseek"
+correct = "deepseek"
+title = "deepseek"
+transcribe = "local"

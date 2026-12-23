@@ -8,6 +8,7 @@ from pathlib import Path
 
 import youtumd as tool
 from subscriptions import Glossary
+from libs.engines import EngineProfile
 
 
 class BestPartnersToolTests(unittest.TestCase):
@@ -18,8 +19,6 @@ class BestPartnersToolTests(unittest.TestCase):
             default_channel_url=tool.DEFAULT_CHANNEL,
             default_channel_name=tool.DEFAULT_CHANNEL_NAME,
             default_limit=1,
-            minimax_base_url=tool.DEFAULT_MINIMAX_BASE_URL,
-            minimax_model=tool.DEFAULT_MINIMAX_MODEL,
         )
 
     def test_sanitize_filename_replaces_illegal_chars_and_truncates(self):
@@ -146,7 +145,7 @@ en English vtt
                 title='测试标题',
                 video_id='abc123',
                 summary_text='### 核心主题\n测试摘要',
-                provider_name='MiniMax-M2.5',
+                provider_name='deepseek-test',
                 context=context,
                 publish_dates=publish_dates,
             )
@@ -154,7 +153,7 @@ en English vtt
             self.assertIn('channel_url: https://www.youtube.com/@BestPartners/videos', markdown)
             self.assertIn('author: @BestPartners', markdown)
             self.assertIn('### 核心主题', markdown)
-            self.assertIn('MiniMax-M2.5', markdown)
+            self.assertIn('deepseek-test', markdown)
             self.assertIn('published: 2026-03-01', markdown)
 
     def test_get_video_dates_uses_upload_date_when_available(self):
@@ -268,9 +267,22 @@ en English vtt
             self.assertEqual(mock_run.call_args_list[0].args[0][1], '--write-auto-subs')
             self.assertEqual(mock_run.call_count, 2)
 
-    @mock.patch('youtumd.call_minimax')
-    def test_correct_asr_text_includes_glossary_hint(self, mock_call_minimax):
-        mock_call_minimax.return_value = 'OpenAI 发布了新模型'
+    @mock.patch('youtumd.call_openai_result')
+    @mock.patch('youtumd.resolve_capability')
+    def test_correct_asr_text_includes_glossary_hint(self, mock_resolve, mock_call):
+        mock_resolve.return_value = EngineProfile(
+            name='deepseek',
+            kind='openai',
+            settings={
+                'base_url': 'https://example.test/v1',
+                'model': 'test-model',
+                'api_key': 'test-key',
+            },
+        )
+        mock_call.return_value = tool.Completion(
+            text='OpenAI 发布了新模型',
+            finish_reason='stop',
+        )
         glossary = Glossary(
             preferred_terms=['OpenAI'],
             alias_map={'Open AI': 'OpenAI'},
@@ -278,7 +290,7 @@ en English vtt
         )
         corrected = tool.correct_asr_text('测试标题', 'Open AI 发布了新模型', self.make_config(Path('/tmp')), glossary)
         self.assertEqual(corrected, 'OpenAI 发布了新模型')
-        prompt = mock_call_minimax.call_args.kwargs['prompt']
+        prompt = mock_call.call_args.kwargs['prompt']
         self.assertIn('术语提示：', prompt)
         self.assertIn('Open AI -> OpenAI', prompt)
 
@@ -299,13 +311,22 @@ en English vtt
     def test_can_reach_youtube_returns_false_on_failure(self, _mock_urlopen):
         self.assertFalse(tool.can_reach_youtube(timeout_seconds=1))
 
-    @mock.patch('youtumd.call_minimax', return_value='明显缩短后的结果')
-    def test_enhance_subtitle_chunk_with_minimax_falls_back_to_original_when_overcompressed(self, _mock_call):
+    @mock.patch('libs.ai.openai_client.call_openai_result', return_value=tool.Completion(text='明显缩短后的结果', finish_reason='stop'))
+    def test_enhance_subtitle_chunk_falls_back_to_original_when_overcompressed(self, _mock_call):
         chunk = '原始字幕内容非常长，需要保留足够信息量。' * 20
-        result = tool.enhance_subtitle_chunk_with_minimax(
+        profile = EngineProfile(
+            name='deepseek',
+            kind='openai',
+            settings={
+                'base_url': 'https://example.test/v1',
+                'model': 'test-model',
+                'api_key': 'test-key',
+            },
+        )
+        result = tool.enhance_subtitle_chunk_with_profile(
+            profile=profile,
             title='测试标题',
             chunk=chunk,
-            config=self.make_config(Path('/tmp')),
             chunk_label='1/1',
             max_chars=1800,
         )

@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 from dotenv import load_dotenv
-load_dotenv()  # 加载 .env 中的 MINIMAX_API_KEY 等变量
+load_dotenv()  # 加载 .env 中的 DASHSCOPE_API_KEY 等变量
 
 import youtumd as shared
 from platform_adapters import get_adapter
@@ -19,6 +19,11 @@ from subscriptions import Subscription, load_subscriptions
 def parse_args() -> argparse.Namespace:
     config = shared.load_config()
     parser = argparse.ArgumentParser(description='统一订阅入口（YouTube / Bilibili / Douyin scaffold）')
+    parser.add_argument(
+        '--version',
+        action='version',
+        version=f"%(prog)s {__import__('libs.version', fromlist=['get_package_version']).get_package_version()}",
+    )
     parser.add_argument('--all-subscriptions', action='store_true', help='处理 subscriptions.yaml 中所有启用订阅')
     parser.add_argument('--subscriptions-file', type=Path, default=None, help='指定 subscriptions.yaml 路径')
     parser.add_argument('--name', help='只处理指定订阅名称')
@@ -43,8 +48,6 @@ def build_config(args: argparse.Namespace) -> shared.AppConfig:
             default_channel_url=config.default_channel_url,
             default_channel_name=config.default_channel_name,
             default_limit=args.default_limit,
-            minimax_base_url=config.minimax_base_url,
-            minimax_model=config.minimax_model,
         )
     if args.content_subdir or args.default_limit != config.default_limit:
         return shared.AppConfig(
@@ -53,8 +56,6 @@ def build_config(args: argparse.Namespace) -> shared.AppConfig:
             default_channel_url=config.default_channel_url,
             default_channel_name=config.default_channel_name,
             default_limit=args.default_limit,
-            minimax_base_url=config.minimax_base_url,
-            minimax_model=config.minimax_model,
         )
     return config
 
@@ -157,6 +158,8 @@ def main() -> None:
         return
 
     config = build_config(args)
+    # 引擎配置在参数解析之后加载：配置有误时仍可正常使用 --help。
+    shared.print_engine_bindings(shared.load_engine_registry_or_exit())
     subscriptions = load_subscriptions(args.subscriptions_file)
     subscriptions = select_subscriptions(subscriptions, args.name, args.platform)
 

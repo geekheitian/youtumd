@@ -1,19 +1,22 @@
-"""AI provider integrations extracted from youtumd.py."""
+"""AI provider integrations: OpenAI-compatible capabilities plus DashScope fallback."""
 
 from libs.ai._utils import (
+    RETRY_SPLIT_MIN_CHARS,
+    Completion,
+    count_content_lines,
+    count_marker_lines,
+    detect_truncation,
+    format_truncation_warning,
     preserves_enough_content,
+    sanitize_summary_text,
     split_text_for_model,
     strip_reasoning_markup,
 )
-from libs.ai.minimax import (
-    call_minimax,
-    generate_summary_with_minimax,
-    sanitize_summary_text,
-    translate_subtitle_to_chinese,
+from libs.ai.openai_client import call_openai, call_openai_result
+from libs.ai.capabilities import (
+    enhance_subtitle_chunk_with_profile,
+    enhance_subtitle_text_with_profile,
+    generate_summary_with_profile,
+    translate_subtitle_with_profile,
 )
 from libs.ai.dashscope import generate_summary_with_dashscope
-from libs.ai.deepseek import (
-    call_deepseek,
-    enhance_subtitle_text_with_deepseek,
-    generate_summary_with_deepseek,
-)

@@ -3,7 +3,7 @@
 import os
 from typing import Optional
 
-from libs.ai.minimax import sanitize_summary_text
+from libs.ai._utils import sanitize_summary_text
 
 
 def generate_summary_with_dashscope(subtitle_text: str) -> Optional[str]:

@@ -134,7 +134,9 @@ class SummaryServiceTests(unittest.TestCase):
 
         return YouTubeSummaryService, SummaryResult, AppConfig
 
-    def test_generate_summary_returns_result_on_minimax_success(self):
+    def test_generate_summary_returns_result_on_profile_success(self):
+        import tempfile
+
         YouTubeSummaryService, SummaryResult, AppConfig = self._summary_import()
         config = AppConfig(
             base_dir=Path("/tmp/test"),
@@ -142,16 +144,18 @@ class SummaryServiceTests(unittest.TestCase):
             default_channel_url="https://www.youtube.com/@test",
             default_channel_name="test",
             default_limit=10,
-            minimax_base_url="https://api.minimax.chat/v1",
-            minimax_model="MiniMax-M2.7",
         )
         svc = YouTubeSummaryService(config)
 
         import json
 
         mock_response_data = {
-            "base_resp": {"status_code": 0},
-            "choices": [{"message": {"content": "### 核心主题\n测试摘要内容"}}],
+            "choices": [
+                {
+                    "message": {"content": "### 核心主题\n测试摘要内容"},
+                    "finish_reason": "stop",
+                }
+            ],
         }
         mock_response_bytes = json.dumps(mock_response_data).encode("utf-8")
 
@@ -160,14 +164,33 @@ class SummaryServiceTests(unittest.TestCase):
         mock_response.__enter__ = mock.MagicMock(return_value=mock_response)
         mock_response.__exit__ = mock.MagicMock(return_value=False)
 
-        with mock.patch.dict(os.environ, {"MINIMAX_API_KEY": "test-key"}):
-            with mock.patch("urllib.request.urlopen", return_value=mock_response):
-                result = svc.generate_summary("Test Title", "test123", "这是字幕内容")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            engines_file = Path(tmpdir) / "engines.toml"
+            engines_file.write_text(
+                "[engines.deepseek]\n"
+                "kind = \"openai\"\n"
+                "base_url = \"https://api.example.test/v1\"\n"
+                "model = \"test-model\"\n"
+                "api_key = \"test-key\"\n\n"
+                "[capabilities]\n"
+                "summary = \"deepseek\"\n",
+                encoding="utf-8",
+            )
+            with mock.patch.dict(
+                os.environ,
+                {"YOUTUMD_ENGINES_FILE": str(engines_file)},
+                clear=True,
+            ):
+                with mock.patch("urllib.request.urlopen", return_value=mock_response) as mock_urlopen:
+                    result = svc.generate_summary("Test Title", "test123", "这是字幕内容")
 
+        request = mock_urlopen.call_args.args[0]
+        self.assertEqual(request.full_url, "https://api.example.test/v1/chat/completions")
+        self.assertEqual(request.get_header("Authorization"), "Bearer test-key")
         self.assertIsInstance(result, SummaryResult)
         self.assertEqual(result.video_id, "test123")
         self.assertEqual(result.title, "Test Title")
-        self.assertEqual(result.provider, "MiniMax")
+        self.assertEqual(result.provider, "deepseek")
         self.assertIn("核心主题", result.summary)
         self.assertEqual(result.source_url, "https://www.youtube.com/watch?v=test123")
 
@@ -179,8 +202,6 @@ class SummaryServiceTests(unittest.TestCase):
             default_channel_url="https://www.youtube.com/@test",
             default_channel_name="test",
             default_limit=10,
-            minimax_base_url="https://api.minimax.chat/v1",
-            minimax_model="MiniMax-M2.7",
         )
         svc = YouTubeSummaryService(config)
 

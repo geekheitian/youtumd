@@ -1,6 +1,7 @@
 # API Keys 和敏感信息 - 绝对不能提交！
 .env
 *.env
+engines.toml
 
 # Python
 __pycache__/
