@@ -268,9 +268,12 @@ en English vtt
             self.assertEqual(mock_run.call_args_list[0].args[0][1], '--write-auto-subs')
             self.assertEqual(mock_run.call_count, 2)
 
-    @mock.patch('youtumd.call_minimax')
+    @mock.patch('youtumd.call_minimax_result')
     def test_correct_asr_text_includes_glossary_hint(self, mock_call_minimax):
-        mock_call_minimax.return_value = 'OpenAI 发布了新模型'
+        mock_call_minimax.return_value = tool.Completion(
+            text='OpenAI 发布了新模型',
+            finish_reason='stop',
+        )
         glossary = Glossary(
             preferred_terms=['OpenAI'],
             alias_map={'Open AI': 'OpenAI'},
@@ -299,7 +302,7 @@ en English vtt
     def test_can_reach_youtube_returns_false_on_failure(self, _mock_urlopen):
         self.assertFalse(tool.can_reach_youtube(timeout_seconds=1))
 
-    @mock.patch('youtumd.call_minimax', return_value='明显缩短后的结果')
+    @mock.patch('youtumd.call_minimax_result', return_value=tool.Completion(text='明显缩短后的结果', finish_reason='stop'))
     def test_enhance_subtitle_chunk_with_minimax_falls_back_to_original_when_overcompressed(self, _mock_call):
         chunk = '原始字幕内容非常长，需要保留足够信息量。' * 20
         result = tool.enhance_subtitle_chunk_with_minimax(

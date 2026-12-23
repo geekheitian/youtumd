@@ -1,7 +1,32 @@
 """Internal text processing utilities for AI provider integrations."""
 
 import re
-from typing import List
+from dataclasses import dataclass
+from typing import List, Optional
+
+
+@dataclass(frozen=True)
+class Completion:
+    """One provider reply with the status signals needed to judge completeness."""
+
+    text: str
+    finish_reason: str
+
+
+# 输出行数低于输入的 60% 视为截断。标点与分段只会把相邻短行合并成段，
+# 正常整理不会丢掉四成以上的行；低于该比例通常意味着尾部成段缺失。
+TRUNCATION_MIN_LINE_RATIO = 0.6
+# 输入少于 3 行时行数比例波动过大（2 行丢 1 行就是 50%），不参与行数判定。
+TRUNCATION_MIN_LINE_COUNT = 3
+# 输入里有 2 行以上带时间轴/序号标记时，输出必须保留同等数量；单行偶发
+# 被改写属于正常编辑，不作为截断证据。
+TRUNCATION_MIN_MARKER_LINES = 2
+# 小于 800 字符的块拆分后每段不足 400 字符，语义不完整且模型收益低，
+# 因此截断后只对超过该长度的块做一次拆小重试。
+RETRY_SPLIT_MIN_CHARS = 800
+LINE_MARKER_PATTERN = re.compile(
+    r'^\s*(?:\[?(?:\d{1,2}:)?\d{1,2}:\d{2}(?:[.,]\d{1,3})?\]?|\d{1,4}[.、)）])\s*'
+)
 
 
 def strip_reasoning_markup(text: str) -> str:
@@ -60,3 +85,58 @@ def split_text_for_model(text: str, max_chars: int = 1800) -> List[str]:
         chunks.append(' '.join(current_words))
 
     return chunks
+
+
+def count_content_lines(text: str) -> int:
+    """Count non-empty lines, treating a whitespace-only text as zero lines."""
+    return sum(1 for line in text.splitlines() if line.strip())
+
+
+def count_marker_lines(text: str) -> int:
+    """Count lines that start with a timeline stamp or a sequence number."""
+    return sum(
+        1
+        for line in text.splitlines()
+        if line.strip() and LINE_MARKER_PATTERN.match(line)
+    )
+
+
+def detect_truncation(
+    original_text: str,
+    output_text: str,
+    finish_reason: str,
+) -> Optional[str]:
+    """Return a reason when a chunk output is incomplete, else None.
+
+    The checks cover the three ways a chunk loses its body: the provider stops
+    at the token limit, the output keeps too few lines, or the timeline /
+    sequence markers carried by the input disappear.
+    """
+    if finish_reason == 'length':
+        return 'finish_reason=length'
+    original_lines = count_content_lines(original_text)
+    output_lines = count_content_lines(output_text)
+    if original_lines >= TRUNCATION_MIN_LINE_COUNT:
+        if output_lines < original_lines * TRUNCATION_MIN_LINE_RATIO:
+            return f'line_count={output_lines}/{original_lines}'
+    original_markers = count_marker_lines(original_text)
+    if original_markers >= TRUNCATION_MIN_MARKER_LINES:
+        output_markers = count_marker_lines(output_text)
+        if output_markers < original_markers:
+            return f'line_markers={output_markers}/{original_markers}'
+    return None
+
+
+def format_truncation_warning(
+    chunk_label: str,
+    input_text: str,
+    output_text: str,
+    finish_reason: str,
+) -> str:
+    """Build the warning line for a chunk whose output is incomplete."""
+    return (
+        f"   ⚠️ 片段 {chunk_label} 输出不完整"
+        f"（结束原因={finish_reason or 'unknown'}，"
+        f"输入行数={count_content_lines(input_text)}，"
+        f"输出行数={count_content_lines(output_text)}）"
+    )

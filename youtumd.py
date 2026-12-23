@@ -82,16 +82,18 @@ from libs.transcript import (
 )
 from libs.transcript._utils import run_command
 from libs.ai import (
-    call_deepseek,
-    call_minimax,
+    RETRY_SPLIT_MIN_CHARS,
+    Completion,
+    call_minimax_result,
+    detect_truncation,
     enhance_subtitle_text_with_deepseek,
+    format_truncation_warning,
     generate_summary_with_dashscope,
     generate_summary_with_deepseek,
     generate_summary_with_minimax,
     sanitize_summary_text,
     preserves_enough_content,
     split_text_for_model,
-    strip_reasoning_markup,
     translate_subtitle_to_chinese,
 )
 
@@ -833,7 +835,7 @@ def correct_asr_text(
 ASR 文本：
 {asr_text}
 """
-    corrected = call_minimax(
+    result = call_minimax_result(
         prompt=prompt,
         config=config,
         system_prompt='你是一个专业的中文视频字幕校对编辑。',
@@ -841,35 +843,38 @@ ASR 文本：
         temperature=0.1,
         timeout=120,
     )
-    if corrected:
-        corrected = strip_reasoning_markup(corrected).strip()
-        if preserves_enough_content(asr_text, corrected, min_ratio=0.85):
-            print("   ✍️ 已完成 ASR 纠错")
-            return corrected
-        print("   ⚠️ ASR 纠错后信息量缩水，保留原始转写文本")
+    if result is None:
+        print("   ⚠️ ASR 纠错不可用，使用原始转写文本")
         return asr_text
-    print("   ⚠️ ASR 纠错不可用，使用原始转写文本")
+    corrected = result.text
+    if detect_truncation(asr_text, corrected, result.finish_reason) is not None:
+        print(format_truncation_warning('ASR 全文', asr_text, corrected, result.finish_reason))
+        print("   ⚠️ ASR 纠错结果被截断，保留原始转写文本")
+        return asr_text
+    if preserves_enough_content(asr_text, corrected, min_ratio=0.85):
+        print("   ✍️ 已完成 ASR 纠错")
+        return corrected
+    print("   ⚠️ ASR 纠错后信息量缩水，保留原始转写文本")
     return asr_text
 
 
-def enhance_subtitle_chunk_with_minimax(
+def _request_minimax_enhancement(
     title: str,
     chunk: str,
     config: AppConfig,
     chunk_label: str,
-    max_chars: int,
-) -> Optional[List[str]]:
-    """优化单个字幕片段，必要时自动拆小后重试"""
-    print(f"   ✨ 优化字幕片段 {chunk_label}")
+) -> Optional[Completion]:
+    """请求 MiniMax 整理一个字幕片段，保留结束原因用于截断判定。"""
     prompt = f"""请将以下 YouTube 自动字幕整理成适合阅读的中文正文。
 
 要求：
 1. 只做编辑整理：自动补全标点、修正断句、按语义智能分段。
 2. 严格保留原意，不要总结、不要删减关键事实、不要新增信息。
 3. 保持原有叙述顺序。
-4. 输出纯正文段落，不要标题、不要列表、不要说明、不要 <think>。
+4. 输出纯正文段落，不要标题、不要列表、不要说明、不要  thinking。
 5. 可适度去掉明显重复的口头禅，但不要明显压缩信息量。
 6. 如果这是整段字幕中的一个片段，只整理这个片段本身，不要写过渡语。
+7. 输入行首若带时间轴或序号，必须原样保留该标记与行序。
 
 视频标题：{title}
 当前片段：{chunk_label}
@@ -877,7 +882,7 @@ def enhance_subtitle_chunk_with_minimax(
 字幕内容：
 {chunk}
 """
-    enhanced_chunk = call_minimax(
+    return call_minimax_result(
         prompt=prompt,
         config=config,
         system_prompt='你是一个专业的中文字幕编辑。',
@@ -885,23 +890,58 @@ def enhance_subtitle_chunk_with_minimax(
         temperature=0.1,
         timeout=120,
     )
-    if enhanced_chunk:
-        # Bug 6: VTT timing tag 残留（如 "<00:03:27>"）→ 清理后再做内容保真度检查
-        enhanced_chunk = strip_reasoning_markup(enhanced_chunk).strip()
-        if preserves_enough_content(chunk, enhanced_chunk):
-            return [enhanced_chunk]
-        print(f"   ⚠️ 片段 {chunk_label} 增强后信息量缩水明显，保留原始片段")
-        return [chunk.strip()]
 
-    if len(chunk) <= 800:
+
+def _retry_truncated_minimax_chunk(
+    title: str,
+    chunk: str,
+    config: AppConfig,
+    chunk_label: str,
+    max_chars: int,
+) -> Optional[List[str]]:
+    """截断块拆小重试一次；返回 None 表示应回退原文。"""
+    smaller_chunks = split_text_for_model(
+        chunk,
+        max_chars=max(RETRY_SPLIT_MIN_CHARS, max_chars // 2),
+    )
+    if len(chunk) <= RETRY_SPLIT_MIN_CHARS or len(smaller_chunks) <= 1:
         return None
 
-    smaller_max_chars = max(800, max_chars // 2)
+    print(f"   ↪️ 片段 {chunk_label} 被截断，拆成 {len(smaller_chunks)} 段后重试")
+    retried_parts: List[str] = []
+    for sub_index, smaller_chunk in enumerate(smaller_chunks, start=1):
+        nested_label = f"{chunk_label}.{sub_index}/{len(smaller_chunks)}"
+        result = _request_minimax_enhancement(title, smaller_chunk, config, nested_label)
+        if result is None:
+            return None
+        reason = detect_truncation(smaller_chunk, result.text, result.finish_reason)
+        if reason is not None:
+            print(format_truncation_warning(nested_label, smaller_chunk, result.text, result.finish_reason))
+            return None
+        if not preserves_enough_content(smaller_chunk, result.text):
+            print(f"   ⚠️ 片段 {nested_label} 增强后信息量缩水明显，保留原始片段")
+            retried_parts.append(smaller_chunk.strip())
+            continue
+        retried_parts.append(result.text)
+    return retried_parts
+
+
+def _retry_failed_minimax_chunk(
+    title: str,
+    chunk: str,
+    config: AppConfig,
+    chunk_label: str,
+    max_chars: int,
+) -> Optional[List[str]]:
+    """模型未返回内容时按原逻辑拆小重试；仍失败返回 None。"""
+    if len(chunk) <= RETRY_SPLIT_MIN_CHARS:
+        return None
+    smaller_max_chars = max(RETRY_SPLIT_MIN_CHARS, max_chars // 2)
     smaller_chunks = split_text_for_model(chunk, max_chars=smaller_max_chars)
     if len(smaller_chunks) <= 1:
         return None
 
-    print(f"   ↪️ 片段 {chunk_label} 过长，拆成 {len(smaller_chunks)} 段后重试")
+    print(f"   ↪️ 片段 {chunk_label} 过长或调用失败，拆成 {len(smaller_chunks)} 段后重试")
     results: List[str] = []
     for sub_index, smaller_chunk in enumerate(smaller_chunks, start=1):
         nested_label = f"{chunk_label}.{sub_index}/{len(smaller_chunks)}"
@@ -916,6 +956,34 @@ def enhance_subtitle_chunk_with_minimax(
             return None
         results.extend(enhanced_parts)
     return results
+
+
+def enhance_subtitle_chunk_with_minimax(
+    title: str,
+    chunk: str,
+    config: AppConfig,
+    chunk_label: str,
+    max_chars: int,
+) -> Optional[List[str]]:
+    """优化单个字幕片段；输出不完整时拆小重试一次，仍不完整则回退原文。"""
+    print(f"   ✨ 优化字幕片段 {chunk_label}")
+    result = _request_minimax_enhancement(title, chunk, config, chunk_label)
+    if result is None:
+        return _retry_failed_minimax_chunk(title, chunk, config, chunk_label, max_chars)
+
+    reason = detect_truncation(chunk, result.text, result.finish_reason)
+    if reason is None and preserves_enough_content(chunk, result.text):
+        return [result.text]
+    if reason is None:
+        print(f"   ⚠️ 片段 {chunk_label} 增强后信息量缩水明显，保留原始片段")
+        return [chunk.strip()]
+
+    print(format_truncation_warning(chunk_label, chunk, result.text, result.finish_reason))
+    retried_parts = _retry_truncated_minimax_chunk(title, chunk, config, chunk_label, max_chars)
+    if retried_parts is None:
+        print(f"   ⚠️ 片段 {chunk_label} 重试后仍不完整，回退原文")
+        return [chunk.strip()]
+    return retried_parts
 
 
 def enhance_subtitle_text_with_minimax(title: str, subtitle_text: str, config: AppConfig) -> Optional[str]:
