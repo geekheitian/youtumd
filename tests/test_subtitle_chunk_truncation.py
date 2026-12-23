@@ -171,6 +171,42 @@ class WholeSubtitleFallbackTests(unittest.TestCase):
         self.assertNotEqual(output.strip(), chunk.strip())
 
 
+class RealSplitFallbackTests(unittest.TestCase):
+    @mock.patch('youtumd.call_minimax_result')
+    def test_real_split_keeps_lines_and_half_body_falls_back(self, mock_call):
+        subtitle_text = '\n'.join(
+            f'[00:00:{index:02d}] 字' for index in range(1, 61)
+        )
+        chunks = tool.split_text_for_model(subtitle_text)
+        self.assertEqual(len(chunks), 1)
+        self.assertEqual(chunks[0].count('\n'), 59)
+
+        half_body = '\n'.join(
+            f'[00:00:{index:02d}] 字' for index in range(1, 31)
+        )
+        self.assertEqual(
+            _utils.detect_truncation(chunks[0], half_body, 'stop'),
+            'line_count=30/60',
+        )
+
+        mock_call.return_value = Completion(text=half_body, finish_reason='stop')
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            result = tool.enhance_subtitle_text_with_minimax(
+                title='测试标题',
+                subtitle_text=subtitle_text,
+                config=make_config(),
+            )
+
+        self.assertEqual(result, subtitle_text.strip())
+        self.assertEqual(result.count('\n') + 1, 60)
+        self.assertEqual(mock_call.call_count, 1)
+        logs = output.getvalue()
+        self.assertIn('输入行数=60', logs)
+        self.assertIn('输出行数=30', logs)
+        self.assertIn('结束原因=stop', logs)
+
+
 class DeepseekChunkFallbackTests(unittest.TestCase):
     @mock.patch('libs.ai.deepseek.call_deepseek_result')
     def test_truncated_deepseek_chunk_falls_back_to_original(self, mock_call):
@@ -178,6 +214,22 @@ class DeepseekChunkFallbackTests(unittest.TestCase):
         mock_call.return_value = Completion(text='只输出前半段', finish_reason='length')
         output = tool.enhance_subtitle_text_with_deepseek('测试标题', chunk)
         self.assertEqual(output, chunk)
+
+    @mock.patch('libs.ai.deepseek.call_deepseek_result')
+    def test_deepseek_retry_shrunk_subchunk_falls_back_to_original(self, mock_call):
+        chunk = '甲' * 6000
+        calls = {'count': 0}
+
+        def fake_call(**kwargs):
+            calls['count'] += 1
+            if calls['count'] == 1:
+                return Completion(text='只保留前半段', finish_reason='length')
+            return Completion(text='缩水内容', finish_reason='stop')
+
+        mock_call.side_effect = fake_call
+        output = tool.enhance_subtitle_text_with_deepseek('测试标题', chunk)
+        self.assertNotIn('缩水内容', output)
+        self.assertEqual(output.replace('\n\n', ''), chunk)
 
     @mock.patch('libs.ai.deepseek.call_deepseek_result')
     def test_complete_deepseek_output_is_used_unchanged(self, mock_call):

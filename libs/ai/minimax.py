@@ -194,7 +194,7 @@ def _request_translation(chunk: str, config: AppConfig, label: str) -> Optional[
 1. 严格保留原意，不要总结、不要删减关键事实、不要新增信息。
 2. 保持原有叙述顺序和分段结构。
 3. 输入行首若带时间轴或序号，必须原样保留该标记与行序。
-4. 输出纯翻译结果，不要说明、不要  thinking、不要前言或结尾。
+4. 输出纯翻译结果，不要说明、不要 <thinking、不要前言或结尾。
 
 字幕内容：
 {chunk}
@@ -240,10 +240,10 @@ def _request_translation(chunk: str, config: AppConfig, label: str) -> Optional[
         return None
 
     # 直接从 API 返回 content，不过 strip_reasoning_markup
-    #（该函数会把  thinking...</think> 内的实际内容也移除，导致翻译返回空）
+    #（该函数会把 <thinking...</think> 内的实际内容也移除，导致翻译返回空）
     message = choices[0].get('message') or {}
     raw_content = message.get('content') or ''
-    # 清洗掉  thinking...</think> 推理标签，避免混入字幕正文
+    # 清洗掉 <thinking...</think> 推理标签，避免混入字幕正文
     chunk_translated = strip_reasoning_markup(raw_content).strip()
     if not chunk_translated:
         print(f"   ⚠️ 翻译片段 {label} 返回为空")

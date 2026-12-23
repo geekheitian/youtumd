@@ -16,6 +16,7 @@ from libs.ai._utils import (
     Completion,
     detect_truncation,
     format_truncation_warning,
+    preserves_enough_content,
     split_text_for_model,
     strip_reasoning_markup,
 )
@@ -225,6 +226,10 @@ def _retry_truncated_chunk(
         if reason is not None:
             print(format_truncation_warning(nested_label, smaller_chunk, result.text, result.finish_reason))
             return None
+        if not preserves_enough_content(smaller_chunk, result.text):
+            print(f"   ⚠️ 字幕片段 {nested_label} 增强后信息量缩水明显，保留原始片段")
+            retried_parts.append(smaller_chunk.strip())
+            continue
         retried_parts.append(result.text)
     return retried_parts
 

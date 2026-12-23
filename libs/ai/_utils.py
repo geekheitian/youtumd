@@ -53,37 +53,48 @@ def preserves_enough_content(
 
 
 def split_text_for_model(text: str, max_chars: int = 1800) -> List[str]:
-    """Split long text into chunks suitable for model API calls."""
-    words = text.split()
-    if not words:
-        return []
+    """Split long text into chunks suitable for model API calls, keeping line breaks.
 
-    chunks = []
-    current_words = []
-    current_length = 0
-
-    for word in words:
-        if len(word) > max_chars:
-            if current_words:
-                chunks.append(' '.join(current_words))
-                current_words = []
-                current_length = 0
-            for i in range(0, len(word), max_chars):
-                chunks.append(word[i:i + max_chars])
+    行结构是截断判定的依据：模型只回半截正文时，输出行数会明显少于输入。
+    """
+    units: List[str] = []
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
             continue
+        if len(line) <= max_chars:
+            units.append(line)
+            continue
+        units.extend(_pack_words(line.split(), max_chars))
 
-        extra_length = len(word) + (1 if current_words else 0)
-        if current_words and current_length + extra_length > max_chars:
-            chunks.append(' '.join(current_words))
-            current_words = [word]
-            current_length = len(word)
-        else:
-            current_words.append(word)
-            current_length += extra_length
+    return _pack_units(units, max_chars, '\n')
 
-    if current_words:
-        chunks.append(' '.join(current_words))
 
+def _pack_words(words: List[str], max_chars: int) -> List[str]:
+    pieces: List[str] = []
+    for word in words:
+        if len(word) <= max_chars:
+            pieces.append(word)
+            continue
+        pieces.extend(word[index:index + max_chars] for index in range(0, len(word), max_chars))
+    return _pack_units(pieces, max_chars, ' ')
+
+
+def _pack_units(units: List[str], max_chars: int, separator: str) -> List[str]:
+    chunks: List[str] = []
+    current_units: List[str] = []
+    current_length = 0
+    for unit in units:
+        extra_length = len(unit) + (1 if current_units else 0)
+        if current_units and current_length + extra_length > max_chars:
+            chunks.append(separator.join(current_units))
+            current_units = []
+            current_length = 0
+            extra_length = len(unit)
+        current_units.append(unit)
+        current_length += extra_length
+    if current_units:
+        chunks.append(separator.join(current_units))
     return chunks
 
 
