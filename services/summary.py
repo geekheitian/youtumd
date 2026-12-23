@@ -1,7 +1,6 @@
 """YouTube summary service - thin wrapper over libs.ai."""
 
 from dataclasses import dataclass
-from typing import Optional
 
 from libs.ai import (
     generate_summary_with_dashscope,

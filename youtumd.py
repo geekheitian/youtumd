@@ -80,7 +80,6 @@ from libs.transcript import (
 )
 from libs.transcript._utils import run_command
 from libs.ai import (
-    RETRY_SPLIT_MIN_CHARS,
     Completion,
     call_openai_result,
     detect_truncation,
@@ -96,7 +95,6 @@ from libs.ai import (
 )
 from libs.engines import (
     LOCAL_ASR_FIELD_ENV_VARS,
-    EngineProfile,
     print_engine_bindings,
     resolve_capability,
 )
