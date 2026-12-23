@@ -232,6 +232,40 @@ class DeepseekChunkFallbackTests(unittest.TestCase):
         self.assertEqual(output.replace('\n\n', ''), chunk)
 
     @mock.patch('libs.ai.deepseek.call_deepseek_result')
+    def test_single_line_half_body_with_stop_finish_reason_falls_back(self, mock_call):
+        lines = [
+            f'这是第{index}句话字幕内容需要整理并补充标点'
+            for index in range(1, 61)
+        ]
+        subtitle_text = tool.build_subtitle_text(lines)
+        self.assertNotIn('\n', subtitle_text)
+        self.assertGreater(len(subtitle_text), 1000)
+
+        mock_call.return_value = Completion(
+            text=subtitle_text[:len(subtitle_text) // 2],
+            finish_reason='stop',
+        )
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            result = tool.enhance_subtitle_text_with_deepseek('测试标题', subtitle_text)
+
+        self.assertEqual(result, subtitle_text)
+        self.assertIn('增强后信息量缩水明显', output.getvalue())
+
+    @mock.patch('libs.ai.deepseek.call_deepseek_result')
+    def test_single_line_complete_output_is_used_unchanged(self, mock_call):
+        lines = [
+            f'这是第{index}句话字幕内容需要整理并补充标点'
+            for index in range(1, 61)
+        ]
+        subtitle_text = tool.build_subtitle_text(lines)
+        enhanced = subtitle_text.replace('内容', '内容，')
+        mock_call.return_value = Completion(text=enhanced, finish_reason='stop')
+
+        result = tool.enhance_subtitle_text_with_deepseek('测试标题', subtitle_text)
+        self.assertEqual(result, enhanced)
+
+    @mock.patch('libs.ai.deepseek.call_deepseek_result')
     def test_complete_deepseek_output_is_used_unchanged(self, mock_call):
         chunk = '原始字幕内容需要整理，' * 8
         mock_call.return_value = Completion(text=chunk, finish_reason='stop')

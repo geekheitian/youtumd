@@ -245,8 +245,11 @@ def _enhance_chunk_with_deepseek(
     if result is None:
         return None
     reason = detect_truncation(chunk, result.text, result.finish_reason)
-    if reason is None:
+    if reason is None and preserves_enough_content(chunk, result.text):
         return [result.text]
+    if reason is None:
+        print(f"   ⚠️ 字幕片段 {chunk_label} 增强后信息量缩水明显，保留原始片段")
+        return [chunk.strip()]
 
     print(format_truncation_warning(chunk_label, chunk, result.text, result.finish_reason))
     retried_parts = _retry_truncated_chunk(title, chunk, max_chars, chunk_label)
