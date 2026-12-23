@@ -4,12 +4,11 @@ from dataclasses import dataclass
 from typing import Optional
 
 from libs.ai import (
-    call_minimax,
     generate_summary_with_dashscope,
-    generate_summary_with_minimax,
-    sanitize_summary_text,
+    generate_summary_with_profile,
 )
 from libs.config import AppConfig
+from libs.engines import resolve_capability
 
 
 @dataclass(frozen=True)
@@ -28,10 +27,14 @@ class YouTubeSummaryService:
     def generate_summary(
         self, title: str, video_id: str, subtitle_text: str
     ) -> SummaryResult:
-        summary_text = generate_summary_with_minimax(
-            title, subtitle_text, self._config
-        )
-        provider = "MiniMax"
+        summary_text = None
+        provider = ""
+        profile = resolve_capability("summary")
+        if profile is not None:
+            summary_text = generate_summary_with_profile(
+                profile, title, subtitle_text, "YouTube"
+            )
+            provider = profile.name
 
         if not summary_text:
             summary_text = generate_summary_with_dashscope(subtitle_text)

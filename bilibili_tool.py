@@ -45,9 +45,6 @@ def load_config() -> shared.AppConfig:
         default_channel_url=os.environ.get("BILISUBMD_DEFAULT_SPACE_URL", DEFAULT_SPACE_URL).strip() or DEFAULT_SPACE_URL,
         default_channel_name=os.environ.get("BILISUBMD_DEFAULT_SPACE_NAME", DEFAULT_SPACE_NAME).strip() or DEFAULT_SPACE_NAME,
         default_limit=int(os.environ.get("BILISUBMD_DEFAULT_LIMIT", str(DEFAULT_LIMIT)).strip() or DEFAULT_LIMIT),
-        minimax_base_url=os.environ.get("MINIMAX_BASE_URL", shared.DEFAULT_MINIMAX_BASE_URL).strip()
-        or shared.DEFAULT_MINIMAX_BASE_URL,
-        minimax_model=os.environ.get("MINIMAX_MODEL", shared.DEFAULT_MINIMAX_MODEL).strip() or shared.DEFAULT_MINIMAX_MODEL,
     )
 
 
@@ -531,48 +528,6 @@ tags:
 """
 
 
-def generate_summary_with_minimax(title: str, subtitle_text: str, config: shared.AppConfig) -> Optional[str]:
-    """使用 MiniMax 生成 Bilibili 摘要正文。"""
-    prompt = f"""请根据以下 Bilibili 视频字幕生成一份适合保存到 Obsidian 的结构化中文笔记。
-
-输出要求：
-1. 总长度控制在 500-900 字
-2. 使用 Markdown，严格包含以下四个三级标题：
-   - ### 核心主题
-   - ### 关键观点
-   - ### 重要结论
-   - ### 可行动点
-3. “关键观点”使用 3-5 条 bullet points
-4. “可行动点”使用 2-4 条 bullet points
-5. 内容要去除口语重复和冗余表达，保留真正有信息量的观点
-6. 不要输出 YAML、不要重复视频标题、不要写额外前言或结尾说明
-7. 不要输出 <think>、推理过程、草稿或中间分析
-
-视频标题：{title}
-
-字幕内容：
-{subtitle_text[:120000]}
-"""
-
-    summary_text = shared.call_minimax(
-        prompt=prompt,
-        config=config,
-        system_prompt="你是一个专业的视频内容分析师。",
-        max_tokens=1200,
-        temperature=0.4,
-    )
-    if not summary_text:
-        return None
-
-    summary_text = shared.sanitize_summary_text(summary_text)
-    if not summary_text:
-        print("   ⚠️ MiniMax 返回的摘要清洗后为空")
-        return None
-
-    print(f"   🤖 已使用 {config.minimax_model} 生成摘要")
-    return summary_text
-
-
 def generate_basic_summary(
     title: str,
     video_url: str,
@@ -610,7 +565,7 @@ tags:
 
 ## 内容摘要
 
-（请使用 MINIMAX_API_KEY 或 DASHSCOPE_API_KEY 环境变量启用智能摘要）
+（请在 engines.toml 配置 summary 引擎或使用 DASHSCOPE_API_KEY 环境变量启用智能摘要）
 
 ---
 
@@ -630,10 +585,14 @@ def generate_summary(
     config: shared.AppConfig,
     publish_dates: Dict[str, str],
 ) -> str:
-    """生成摘要，优先 MiniMax，其次 DashScope。"""
-    summary_text = generate_summary_with_minimax(title, subtitle_text, config)
-    if summary_text:
-        return build_summary_markdown(title, video_url, video_id, summary_text, "MiniMax", context, publish_dates)
+    """生成摘要：summary 档案优先，DashScope 兜底，最后基础摘要。"""
+    profile = shared.resolve_capability("summary")
+    if profile is not None:
+        summary_text = shared.generate_summary_with_profile(profile, title, subtitle_text, "Bilibili")
+        if summary_text:
+            return build_summary_markdown(
+                title, video_url, video_id, summary_text, profile.name, context, publish_dates
+            )
 
     summary_text = shared.generate_summary_with_dashscope(subtitle_text)
     if summary_text:
@@ -752,6 +711,7 @@ def process_video(
 def main() -> None:
     shared.load_dotenv()
     config = load_config()
+    shared.print_engine_bindings()
 
     parser = argparse.ArgumentParser(description="Bilibili 空间字幕摘要工具")
     parser.add_argument("--space-url", "-s", default=config.default_channel_url, help="Bilibili 空间 URL")
@@ -772,8 +732,6 @@ def main() -> None:
             default_channel_url=config.default_channel_url,
             default_channel_name=config.default_channel_name,
             default_limit=config.default_limit,
-            minimax_base_url=config.minimax_base_url,
-            minimax_model=config.minimax_model,
         )
     elif args.content_subdir:
         config = shared.AppConfig(
@@ -782,8 +740,6 @@ def main() -> None:
             default_channel_url=config.default_channel_url,
             default_channel_name=config.default_channel_name,
             default_limit=config.default_limit,
-            minimax_base_url=config.minimax_base_url,
-            minimax_model=config.minimax_model,
         )
 
     cookies_file = args.cookies_file or os.environ.get("BILISUBMD_COOKIES_FILE", "").strip() or None

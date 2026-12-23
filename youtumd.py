@@ -45,8 +45,6 @@ from libs.config import (
     DEFAULT_LIMIT,
     DEFAULT_BASE_DIR,
     DEFAULT_CONTENT_SUBDIR,
-    DEFAULT_MINIMAX_BASE_URL,
-    DEFAULT_MINIMAX_MODEL,
     TRANSCRIPT_SOURCE_PANEL,
     TRANSCRIPT_SOURCE_YTDLP,
     DEFAULT_ASR_BROWSER_EXECUTABLE,
@@ -84,17 +82,23 @@ from libs.transcript._utils import run_command
 from libs.ai import (
     RETRY_SPLIT_MIN_CHARS,
     Completion,
-    call_minimax_result,
+    call_openai_result,
     detect_truncation,
-    enhance_subtitle_text_with_deepseek,
+    enhance_subtitle_chunk_with_profile,
+    enhance_subtitle_text_with_profile,
     format_truncation_warning,
     generate_summary_with_dashscope,
-    generate_summary_with_deepseek,
-    generate_summary_with_minimax,
-    sanitize_summary_text,
+    generate_summary_with_profile,
     preserves_enough_content,
+    sanitize_summary_text,
     split_text_for_model,
-    translate_subtitle_to_chinese,
+    translate_subtitle_with_profile,
+)
+from libs.engines import (
+    LOCAL_ASR_FIELD_ENV_VARS,
+    EngineProfile,
+    print_engine_bindings,
+    resolve_capability,
 )
 
 from subscriptions import Glossary
@@ -104,9 +108,28 @@ from subscriptions import Glossary
 # ASR (Automatic Speech Recognition) Support Functions
 # ===========================================================================
 
+def _local_asr_text(field_name: str, default: str) -> str:
+    """Read a local_asr profile field with legacy env fallback before config exists."""
+    profile = resolve_capability('transcribe')
+    if profile is not None:
+        value = profile.text(field_name).strip()
+        return value or default
+    env_name = LOCAL_ASR_FIELD_ENV_VARS[field_name]
+    return os.environ.get(env_name, '').strip() or default
+
+
+def _local_asr_int(field_name: str, default: int, minimum: int) -> int:
+    """Read an integer local_asr profile field and clamp it to a safe minimum."""
+    profile = resolve_capability('transcribe')
+    if profile is not None:
+        return max(minimum, profile.number(field_name))
+    env_name = LOCAL_ASR_FIELD_ENV_VARS[field_name]
+    return max(minimum, get_env_int(env_name, default))
+
+
 def get_asr_work_root() -> Path:
     """返回 ASR 临时工作目录。"""
-    raw = os.environ.get('YTSUBMD_ASR_WORK_DIR', '').strip()
+    raw = _local_asr_text('work_dir', '')
     if raw:
         return Path(raw).expanduser()
     return Path(tempfile.gettempdir()) / 'ytsubmd-asr'
@@ -114,12 +137,12 @@ def get_asr_work_root() -> Path:
 
 def get_asr_browser_executable() -> str:
     """返回浏览器可执行文件路径。"""
-    return os.environ.get('YTSUBMD_BROWSER_EXECUTABLE', '').strip() or DEFAULT_ASR_BROWSER_EXECUTABLE
+    return _local_asr_text('browser_executable', DEFAULT_ASR_BROWSER_EXECUTABLE)
 
 
 def get_playwright_require_target() -> str:
     """返回 Node require 的 playwright 模块路径。"""
-    return os.environ.get('YTSUBMD_PLAYWRIGHT_REQUIRE', '').strip() or 'playwright-core'
+    return _local_asr_text('playwright_require', 'playwright-core')
 
 
 def is_playwright_dependency_missing(error_output: str) -> bool:
@@ -135,42 +158,47 @@ def is_playwright_dependency_missing(error_output: str) -> bool:
 
 def get_asr_python_executable() -> str:
     """返回运行 faster-whisper 的 Python 解释器。"""
-    return os.environ.get('YTSUBMD_ASR_PYTHON', '').strip() or sys.executable
+    return _local_asr_text('python', sys.executable)
 
 
 def get_asr_model_name() -> str:
     """返回默认 ASR 模型名。"""
-    return os.environ.get('YTSUBMD_ASR_MODEL', '').strip() or DEFAULT_ASR_MODEL
+    return _local_asr_text('model', DEFAULT_ASR_MODEL)
 
 
 def get_asr_capture_seconds() -> int:
     """返回单段 ASR 抓音频时长。"""
-    return max(10, get_env_int('YTSUBMD_ASR_CAPTURE_SECONDS', DEFAULT_ASR_CAPTURE_SECONDS))
+    return _local_asr_int('capture_seconds', DEFAULT_ASR_CAPTURE_SECONDS, 10)
 
 
 def get_asr_max_seconds() -> int:
     """返回单视频 ASR 最大处理时长，避免超长视频无限录制。"""
-    return max(get_asr_capture_seconds(), get_env_int('YTSUBMD_ASR_MAX_SECONDS', DEFAULT_ASR_MAX_SECONDS))
+    return max(get_asr_capture_seconds(), _local_asr_int('max_seconds', DEFAULT_ASR_MAX_SECONDS, 0))
 
 
 def get_asr_navigation_timeout_seconds() -> int:
     """返回浏览器访问 YouTube 页面时的超时时间。"""
-    return max(30, get_env_int('YTSUBMD_ASR_NAVIGATION_TIMEOUT_SECONDS', DEFAULT_ASR_NAVIGATION_TIMEOUT_SECONDS))
+    return _local_asr_int('navigation_timeout_seconds', DEFAULT_ASR_NAVIGATION_TIMEOUT_SECONDS, 30)
 
 
 def get_asr_capture_retries() -> int:
     """返回单段浏览器抓音失败后的重试次数。"""
-    return max(1, get_env_int('YTSUBMD_ASR_CAPTURE_RETRIES', DEFAULT_ASR_CAPTURE_RETRIES))
+    return _local_asr_int('capture_retries', DEFAULT_ASR_CAPTURE_RETRIES, 1)
 
 
 def get_asr_network_timeout_seconds() -> int:
     """返回 YouTube 的网络预检超时时间。"""
-    return max(5, get_env_int('YTSUBMD_ASR_NETWORK_TIMEOUT_SECONDS', DEFAULT_ASR_NETWORK_TIMEOUT_SECONDS))
+    return _local_asr_int('network_timeout_seconds', DEFAULT_ASR_NETWORK_TIMEOUT_SECONDS, 5)
+
+
+def get_asr_warmup_seconds() -> int:
+    """返回浏览器抓音前的播放预热时长。"""
+    return _local_asr_int('warmup_seconds', DEFAULT_ASR_WARMUP_SECONDS, 0)
 
 
 def can_reach_youtube(timeout_seconds: Optional[int] = None) -> bool:
     """快速检查当前环境是否能访问 YouTube。"""
-    probe_url = os.environ.get('YTSUBMD_ASR_PROBE_URL', '').strip() or 'https://www.youtube.com/robots.txt'
+    probe_url = _local_asr_text('probe_url', 'https://www.youtube.com/robots.txt')
     request = urllib.request.Request(
         probe_url,
         headers={'User-Agent': 'Mozilla/5.0'},
@@ -204,48 +232,27 @@ def cleanup_temp_path(path: Optional[Path]) -> None:
 # ===========================================================================
 
 def translate_to_chinese(title: str) -> str:
-    """将英文标题翻译为中文"""
-    api_key = os.environ.get('DASHSCOPE_API_KEY', '')
-    if not api_key:
+    """Translate an English title through the title capability profile."""
+    profile = resolve_capability('title')
+    if profile is None:
         return title
-
-    try:
-        import dashscope
-        from dashscope import Generation
-    except ImportError:
-        print("   ⚠️ 未安装 dashscope，跳过标题翻译")
-        return title
-
-    dashscope.api_key = api_key
 
     prompt = f"""请将以下视频标题翻译成中文，只返回翻译后的标题，不要其他内容：
 
 {title}
 
 翻译："""
-
-    try:
-        response = Generation.call(
-            model='qwen-turbo',
-            prompt=prompt,
-            max_tokens=500,
-            temperature=0.3
-        )
-
-        if response.status_code == 200:
-            if hasattr(response.output, 'text'):
-                translated = response.output.text.strip()
-            elif response.output and response.output.choices:
-                translated = response.output.choices[0].message.content.strip()
-            else:
-                translated = str(response.output).strip()
-            translated = translated.strip('"\' ')
-            return translated
-
-    except Exception as e:
-        print(f"   ⚠️ 翻译失败: {e}")
-
-    return title
+    result = call_openai_result(
+        profile=profile,
+        prompt=prompt,
+        system_prompt='你是一个专业的中英文翻译专家。',
+        max_tokens=500,
+        temperature=0.3,
+    )
+    if result is None:
+        return title
+    translated = result.text.strip().strip('"\' ')
+    return translated or title
 
 
 # ===========================================================================
@@ -532,7 +539,7 @@ const {{ chromium }} = require({require_target});
     }}, {{
       startSeconds: {start_seconds},
       captureMs: {effective_capture_seconds * 1000},
-      warmupMs: {get_env_int('YTSUBMD_ASR_WARMUP_SECONDS', DEFAULT_ASR_WARMUP_SECONDS) * 1000},
+      warmupMs: {get_asr_warmup_seconds() * 1000},
     }});
     fs.writeFileSync({json.dumps(str(output_path))}, Buffer.from(result.base64, 'base64'));
     console.log(JSON.stringify({{
@@ -799,7 +806,7 @@ def transcribe_video_with_asr(video_url: str, video_id: str) -> Optional[str]:
 
 
 # ===========================================================================
-# Subtitle Enhancement (MiniMax)
+# Text Capability Entry Points
 # ===========================================================================
 
 def build_glossary_hint(glossary: Optional[Glossary]) -> str:
@@ -816,6 +823,11 @@ def correct_asr_text(
     glossary: Optional[Glossary] = None,
 ) -> str:
     """对 ASR 文本做轻量纠错与规范化。"""
+    profile = resolve_capability('correct')
+    if profile is None:
+        print("   ⚠️ ASR 纠错不可用，使用原始转写文本")
+        return asr_text
+
     prompt = f"""请将以下 ASR 自动转写文本整理成适合阅读的中文字幕正文。
 
 要求：
@@ -835,9 +847,9 @@ def correct_asr_text(
 ASR 文本：
 {asr_text}
 """
-    result = call_minimax_result(
+    result = call_openai_result(
+        profile=profile,
         prompt=prompt,
-        config=config,
         system_prompt='你是一个专业的中文视频字幕校对编辑。',
         max_tokens=12000,
         temperature=0.1,
@@ -858,167 +870,22 @@ ASR 文本：
     return asr_text
 
 
-def _request_minimax_enhancement(
-    title: str,
-    chunk: str,
-    config: AppConfig,
-    chunk_label: str,
-) -> Optional[Completion]:
-    """请求 MiniMax 整理一个字幕片段，保留结束原因用于截断判定。"""
-    prompt = f"""请将以下 YouTube 自动字幕整理成适合阅读的中文正文。
-
-要求：
-1. 只做编辑整理：自动补全标点、修正断句、按语义智能分段。
-2. 严格保留原意，不要总结、不要删减关键事实、不要新增信息。
-3. 保持原有叙述顺序。
-4. 输出纯正文段落，不要标题、不要列表、不要说明、不要 <think>。
-5. 可适度去掉明显重复的口头禅，但不要明显压缩信息量。
-6. 如果这是整段字幕中的一个片段，只整理这个片段本身，不要写过渡语。
-7. 输入行首若带时间轴或序号，必须原样保留该标记与行序。
-
-视频标题：{title}
-当前片段：{chunk_label}
-
-字幕内容：
-{chunk}
-"""
-    return call_minimax_result(
-        prompt=prompt,
-        config=config,
-        system_prompt='你是一个专业的中文字幕编辑。',
-        max_tokens=2200,
-        temperature=0.1,
-        timeout=120,
-    )
-
-
-def _retry_truncated_minimax_chunk(
-    title: str,
-    chunk: str,
-    config: AppConfig,
-    chunk_label: str,
-    max_chars: int,
-) -> Optional[List[str]]:
-    """截断块拆小重试一次；返回 None 表示应回退原文。"""
-    smaller_chunks = split_text_for_model(
-        chunk,
-        max_chars=max(RETRY_SPLIT_MIN_CHARS, max_chars // 2),
-    )
-    if len(chunk) <= RETRY_SPLIT_MIN_CHARS or len(smaller_chunks) <= 1:
+def translate_subtitle_to_chinese(subtitle_text: str, config: AppConfig) -> Optional[str]:
+    """Translate subtitle text through the translate capability profile."""
+    profile = resolve_capability('translate')
+    if profile is None:
+        print("   ⚠️ 字幕翻译不可用，未配置 translate 能力")
         return None
-
-    print(f"   ↪️ 片段 {chunk_label} 被截断，拆成 {len(smaller_chunks)} 段后重试")
-    retried_parts: List[str] = []
-    for sub_index, smaller_chunk in enumerate(smaller_chunks, start=1):
-        nested_label = f"{chunk_label}.{sub_index}/{len(smaller_chunks)}"
-        result = _request_minimax_enhancement(title, smaller_chunk, config, nested_label)
-        if result is None:
-            return None
-        reason = detect_truncation(smaller_chunk, result.text, result.finish_reason)
-        if reason is not None:
-            print(format_truncation_warning(nested_label, smaller_chunk, result.text, result.finish_reason))
-            return None
-        if not preserves_enough_content(smaller_chunk, result.text):
-            print(f"   ⚠️ 片段 {nested_label} 增强后信息量缩水明显，保留原始片段")
-            retried_parts.append(smaller_chunk.strip())
-            continue
-        retried_parts.append(result.text)
-    return retried_parts
-
-
-def _retry_failed_minimax_chunk(
-    title: str,
-    chunk: str,
-    config: AppConfig,
-    chunk_label: str,
-    max_chars: int,
-) -> Optional[List[str]]:
-    """模型未返回内容时按原逻辑拆小重试；仍失败返回 None。"""
-    if len(chunk) <= RETRY_SPLIT_MIN_CHARS:
-        return None
-    smaller_max_chars = max(RETRY_SPLIT_MIN_CHARS, max_chars // 2)
-    smaller_chunks = split_text_for_model(chunk, max_chars=smaller_max_chars)
-    if len(smaller_chunks) <= 1:
-        return None
-
-    print(f"   ↪️ 片段 {chunk_label} 过长或调用失败，拆成 {len(smaller_chunks)} 段后重试")
-    results: List[str] = []
-    for sub_index, smaller_chunk in enumerate(smaller_chunks, start=1):
-        nested_label = f"{chunk_label}.{sub_index}/{len(smaller_chunks)}"
-        enhanced_parts = enhance_subtitle_chunk_with_minimax(
-            title=title,
-            chunk=smaller_chunk,
-            config=config,
-            chunk_label=nested_label,
-            max_chars=smaller_max_chars,
-        )
-        if not enhanced_parts:
-            return None
-        results.extend(enhanced_parts)
-    return results
-
-
-def enhance_subtitle_chunk_with_minimax(
-    title: str,
-    chunk: str,
-    config: AppConfig,
-    chunk_label: str,
-    max_chars: int,
-) -> Optional[List[str]]:
-    """优化单个字幕片段；输出不完整时拆小重试一次，仍不完整则回退原文。"""
-    print(f"   ✨ 优化字幕片段 {chunk_label}")
-    result = _request_minimax_enhancement(title, chunk, config, chunk_label)
-    if result is None:
-        return _retry_failed_minimax_chunk(title, chunk, config, chunk_label, max_chars)
-
-    reason = detect_truncation(chunk, result.text, result.finish_reason)
-    if reason is None and preserves_enough_content(chunk, result.text):
-        return [result.text]
-    if reason is None:
-        print(f"   ⚠️ 片段 {chunk_label} 增强后信息量缩水明显，保留原始片段")
-        return [chunk.strip()]
-
-    print(format_truncation_warning(chunk_label, chunk, result.text, result.finish_reason))
-    retried_parts = _retry_truncated_minimax_chunk(title, chunk, config, chunk_label, max_chars)
-    if retried_parts is None:
-        print(f"   ⚠️ 片段 {chunk_label} 重试后仍不完整，回退原文")
-        return [chunk.strip()]
-    return retried_parts
-
-
-def enhance_subtitle_text_with_minimax(title: str, subtitle_text: str, config: AppConfig) -> Optional[str]:
-    """使用 MiniMax 为字幕自动补标点并按语义分段"""
-    chunks = split_text_for_model(subtitle_text)
-    if not chunks:
-        return ''
-
-    enhanced_chunks: List[str] = []
-    total_chunks = len(chunks)
-    for index, chunk in enumerate(chunks, start=1):
-        enhanced_parts = enhance_subtitle_chunk_with_minimax(
-            title=title,
-            chunk=chunk,
-            config=config,
-            chunk_label=f"{index}/{total_chunks}",
-            max_chars=1800,
-        )
-        if not enhanced_parts:
-            return None
-        enhanced_chunks.extend(enhanced_parts)
-
-    print(f"   ✅ 已使用 {config.minimax_model} 优化字幕标点和分段")
-    return '\n\n'.join(enhanced_chunks)
+    return translate_subtitle_with_profile(profile, subtitle_text)
 
 
 def enhance_subtitle_text(title: str, subtitle_text: str, config: AppConfig) -> str:
-    """优化字幕可读性，优先 DeepSeek，回退 MiniMax，再回退基础清洗"""
-    enhanced_text = enhance_subtitle_text_with_deepseek(title, subtitle_text)
-    if enhanced_text:
-        return enhanced_text
-
-    enhanced_text = enhance_subtitle_text_with_minimax(title, subtitle_text, config)
-    if enhanced_text:
-        return enhanced_text
+    """优化字幕可读性；增强能力不可用时回退基础清洗"""
+    profile = resolve_capability('enhance')
+    if profile is not None:
+        enhanced_text = enhance_subtitle_text_with_profile(profile, title, subtitle_text)
+        if enhanced_text:
+            return enhanced_text
 
     print("   ⚠️ 智能标点/分段不可用，使用基础清洗字幕")
     return subtitle_text
@@ -1036,14 +903,14 @@ def generate_summary(
     config: AppConfig,
     publish_dates: Dict[str, str],
 ) -> str:
-    """生成视频摘要，优先 DeepSeek，其次 MiniMax，再 DashScope"""
-    summary_text = generate_summary_with_deepseek(title, subtitle_text)
-    if summary_text:
-        return build_summary_markdown(title, video_id, summary_text, 'DeepSeek', context, publish_dates)
-
-    summary_text = generate_summary_with_minimax(title, subtitle_text, config)
-    if summary_text:
-        return build_summary_markdown(title, video_id, summary_text, 'MiniMax', context, publish_dates)
+    """生成视频摘要：summary 档案优先，DashScope 兜底，最后基础摘要"""
+    profile = resolve_capability('summary')
+    if profile is not None:
+        summary_text = generate_summary_with_profile(profile, title, subtitle_text, 'YouTube')
+        if summary_text:
+            return build_summary_markdown(
+                title, video_id, summary_text, profile.name, context, publish_dates
+            )
 
     summary_text = generate_summary_with_dashscope(subtitle_text)
     if summary_text:
@@ -1090,7 +957,7 @@ tags:
 
 ## 内容摘要
 
-（请使用 MINIMAX_API_KEY 或 DASHSCOPE_API_KEY 环境变量启用智能摘要）
+（请在 engines.toml 配置 summary 引擎或使用 DASHSCOPE_API_KEY 环境变量启用智能摘要）
 
 ---
 
@@ -1331,7 +1198,7 @@ def process_video_with_translate(
     cookies_file: Optional[str] = None,
     cookies_from_browser: Optional[str] = None,
 ) -> bool:
-    """处理单个视频：下载 en 字幕 → MiniMax 翻译中文 → 生成摘要。"""
+    """处理单个视频：下载 en 字幕 → translate 能力翻译中文 → 生成摘要。"""
     video_id = video['id']
     title = video['title']
     publish_dates = get_video_dates(video.get('upload_date', ''))
@@ -1398,7 +1265,7 @@ def process_video_with_translate(
         print(f"   ❌ 字幕清洗失败")
         return False
 
-    # 下载 en 字幕 → MiniMax 翻译 → 中文摘要
+    # 下载 en 字幕 → translate 能力翻译 → 中文摘要
     translated_text = translate_subtitle_to_chinese(subtitle_text, config)
     if not translated_text:
         print(f"   ❌ 字幕翻译失败")
@@ -1642,6 +1509,7 @@ def main() -> None:
     from libs.config import load_dotenv
     load_dotenv()
     config = load_config()
+    print_engine_bindings()
 
     parser = argparse.ArgumentParser(description="YouTube 视频字幕摘要工具")
     parser.add_argument(

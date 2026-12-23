@@ -151,3 +151,32 @@ def format_truncation_warning(
         f"输入行数={count_content_lines(input_text)}，"
         f"输出行数={count_content_lines(output_text)}）"
     )
+
+
+def sanitize_summary_text(summary_text: str) -> str:
+    """Clean model summary output: remove prompt leakage, preambles, extra blank lines."""
+    cleaned = strip_reasoning_markup(summary_text).replace('\r\n', '\n').strip()
+
+    first_heading = cleaned.find("### 核心主题")
+    if first_heading > 0:
+        cleaned = cleaned[first_heading:]
+
+    leaked_line_patterns = (
+        r'^(?:、)?推理过程、草稿或中间分析\s*$',
+        r'^让我整理笔记内容[:：]?\s*$',
+        r'^请生成结构化摘要[:：]?\s*$',
+        r'^输出要求[:：]?\s*$',
+    )
+
+    kept_lines: list[str] = []
+    for line in cleaned.split('\n'):
+        stripped = line.strip()
+        if stripped == "## 结构化摘要":
+            continue
+        if any(re.fullmatch(pattern, stripped) for pattern in leaked_line_patterns):
+            continue
+        kept_lines.append(line.rstrip())
+
+    cleaned = '\n'.join(kept_lines).strip()
+    cleaned = re.sub(r'\n{3,}', '\n\n', cleaned)
+    return cleaned

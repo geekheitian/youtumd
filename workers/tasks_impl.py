@@ -78,8 +78,6 @@ def process_summary(job_id: str, video_id: str, source_url: str) -> dict:
             default_channel_url="https://www.youtube.com",
             default_channel_name="api",
             default_limit=10,
-            minimax_base_url="https://api.minimax.chat/v1",
-            minimax_model="MiniMax-M2.7",
         )
 
         transcript_svc = YouTubeTranscriptService()

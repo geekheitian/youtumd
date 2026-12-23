@@ -20,8 +20,8 @@
 1. 获取频道最新视频列表（默认 10 个）
 2. 下载视频字幕，优先级：`zh-Hans > zh-Hant > en`
 3. 将 VTT 字幕清洗为连续文本并保存为 Markdown
-4. 使用 `MiniMax` 生成结构化中文摘要
-5. `DashScope` 作为次级 fallback
+4. 使用引擎档案（`engines.toml`，默认 openai 兼容接口）生成结构化中文摘要
+5. `DashScope` 作为摘要次级 fallback；字幕增强/翻译/纠错/标题翻译与摘要共用引擎档案
 6. 使用 `--force` 明确重处理已处理视频
 7. 通过 `channel` / `channel_url` 在文件中保留频道上下文
 8. 通过环境变量和 CLI 覆盖输出目录配置
@@ -61,20 +61,23 @@
      - `channel_url`
      - `language`
 
-### 2.3 摘要生成
+### 2.3 摘要与文本能力
 
-当前摘要链路优先级如下：
+五项文本能力（`enhance` 字幕增强、`summary` 摘要、`translate` 字幕翻译、`correct` ASR 纠错、`title` 标题翻译）各指向一个引擎档案，默认走 OpenAI 兼容 `POST /chat/completions`。本机转写 `transcribe` 指向 `local_asr` 档案。档案与能力绑定写在根目录 `engines.toml`（已 gitignore，模板见 `engines.example.toml`）。
 
-1. **MiniMax**
-   - 使用 `POST /v1/chat/completions`
-   - 模型：`MiniMax-M2.5`
-   - 用于生成结构化中文摘要
+摘要生成优先级：
+
+1. **summary 引擎档案**
+   - 使用档案里的 `base_url` / `model` / `api_key`
+   - 模型以 `engines.toml` 配置为准
 
 2. **DashScope**
-   - 当 MiniMax 不可用时尝试使用
+   - 当 summary 档案不可用时尝试使用
 
 3. **基础摘要 fallback**
    - 当 AI provider 都不可用时，生成说明文字 + 字幕预览
+
+各能力失败回退：增强回退原文，摘要回退基础摘要，翻译返回失败，纠错回退原始转写，标题回退原标题。
 
 ### 2.4 输出格式
 
@@ -144,20 +147,39 @@ python3 youtumd.py --content-subdir "01-内容"
 
 ## 5. 配置方式
 
-### 5.1 环境变量
+### 5.1 引擎配置文件（engines.toml）
+
+主配置为单文件 `engines.toml`（模板见 `engines.example.toml`），用 Python 3.11+ 标准库 `tomllib` 解析，不引入新依赖。
+
+- `[engines.<档案名>]` 定义 `kind = "openai"`（`base_url` / `model` / `api_key`）或 `kind = "local_asr"`（python、model、Chrome/playwright、抓音与超时参数）。
+- `[capabilities]` 把 `enhance` / `summary` / `translate` / `correct` / `title` / `transcribe` 绑到档案。
+- `YOUTUMD_ENGINES_FILE` 可指定其他配置文件路径；未指定时读仓库根 `engines.toml`。文件不存在时所有能力视为未配置，走原有回退。
+- 字段缺失或解析失败会抛出明确错误，指出档案名与字段名，不会静默取默认值。
+- 启动时打印一次各能力使用的档案与模型，不输出 key。
+
+### 5.2 环境变量
 
 | 变量 | 用途 | 必需 |
 |------|------|------|
-| `MINIMAX_API_KEY` | MiniMax 摘要生成 | 推荐 |
-| `MINIMAX_BASE_URL` | MiniMax API 地址，默认 `https://api.minimax.chat/v1` | 可选 |
-| `DASHSCOPE_API_KEY` | DashScope 标题翻译 / 摘要 fallback | 可选 |
+| `YOUTUMD_ENGINES_FILE` | 指定 `engines.toml` 路径 | 可选 |
+| `YOUTUMD_ENGINE_<档案名>_API_KEY` | 覆盖该档案 `api_key`（档案名 `-` 换成 `_` 并大写） | 可选 |
+| `YOUTUMD_ENGINE_<档案名>_BASE_URL` | 覆盖该档案 `base_url` | 可选 |
+| `YOUTUMD_ENGINE_<档案名>_MODEL` | 覆盖该档案 `model` | 可选 |
+| `YOUTUMD_CAPABILITY_<能力>` | 覆盖能力绑定，如 `YOUTUMD_CAPABILITY_TRANSLATE=deepseek-alt` | 可选 |
+| `DEEPSEEK_API_KEY` | `deepseek` 档案的 `api_key` 覆盖 | 可选 |
+| `DEEPSEEK_BASE_URL` | `deepseek` 档案的 `base_url` 覆盖 | 可选 |
+| `DEEPSEEK_MODEL` | `deepseek` 档案的 `model` 覆盖 | 可选 |
+| `DASHSCOPE_API_KEY` | DashScope 摘要 fallback | 可选 |
+| `YTSUBMD_ASR_*` | `local_asr` 档案字段覆盖（python/model/browser/playwright/work_dir/probe_url/时长/重试/超时） | 可选 |
 | `YTSUBMD_BASE_DIR` | 输出根目录 | 可选 |
 | `YTSUBMD_CONTENT_SUBDIR` | 内容子目录，默认 `01-内容` | 可选 |
 | `YTSUBMD_DEFAULT_CHANNEL_URL` | 默认频道 URL | 可选 |
 | `YTSUBMD_DEFAULT_CHANNEL_NAME` | 当 URL 无法推导频道名时的默认频道名 | 可选 |
 | `YTSUBMD_DEFAULT_LIMIT` | 默认处理数量 | 可选 |
 
-### 5.2 CLI 覆盖优先级
+归档优先级：`YOUTUMD_ENGINE_<档案名>_*` > `DEEPSEEK_*`（仅 deepseek 档案）> `engines.toml` 字段；`YOUTUMD_CAPABILITY_<能力>` 覆盖 `[capabilities]` 绑定。
+
+### 5.3 CLI 覆盖优先级
 
 如果同时存在环境变量和 CLI 参数：
 
@@ -199,8 +221,8 @@ source: https://www.youtube.com/watch?v=<video_id>
 | `download_subtitle()` | 下载字幕文件 |
 | `prepare_subtitle_text()` | 执行字幕清洗阶段 |
 | `convert_subtitle_to_md()` | 将清洗后的字幕文本保存为 Markdown |
-| `translate_to_chinese()` | 标题翻译（可选） |
-| `generate_summary()` | 摘要入口，优先 MiniMax，其次 DashScope |
+| `translate_to_chinese()` | 标题翻译（`title` 能力，回退原标题） |
+| `generate_summary()` | 摘要入口，优先 summary 档案，其次 DashScope，最后基础摘要 |
 | `save_summary()` | 保存摘要文件 |
 | `process_video()` | 单视频处理流程 |
 
@@ -208,10 +230,10 @@ source: https://www.youtube.com/watch?v=<video_id>
 
 ## 8. 技术栈
 
-- **语言**: Python 3.11+
+- **语言**: Python 3.11+（使用标准库 `tomllib` 读取 `engines.toml`）
 - **视频获取**: `yt-dlp`
-- **AI 摘要**: MiniMax (`MiniMax-M2.5`)
-- **可选 fallback**: DashScope Qwen
+- **AI 摘要与文本能力**: `engines.toml` 中的 openai 兼容引擎档案
+- **可选 fallback**: DashScope Qwen（摘要）
 - **存储**: Markdown 文件
 
 ---

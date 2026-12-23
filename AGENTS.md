@@ -19,7 +19,7 @@ youtumd/
 ├── libs/                   # Shared libraries
 │   ├── config.py           # AppConfig, ChannelContext, SubtitleOption
 │   ├── transcript/         # Subtitle download & parsing (yt-dlp)
-│   └── ai/                 # AI providers (MiniMax, DashScope)
+│   └── ai/                 # OpenAI-compatible client, capabilities, DashScope fallback
 ├── api/                    # FastAPI application
 ├── services/               # Service layer wrappers
 ├── workers/                # Celery background tasks
@@ -33,11 +33,12 @@ youtumd/
 | Task | Location | Notes |
 |------|----------|-------|
 | Add new YouTube feature | `youtumd.py` | Main CLI, imports from `libs/` |
-| Add new AI provider | `libs/ai/` | Follow minimax.py/dashscope.py pattern |
+| Add new AI provider | `libs/ai/` | Follow openai_client.py/capabilities.py or dashscope.py pattern |
 | Modify subtitle download | `libs/transcript/` | yt-dlp integration |
 | API routes | `api/routes/` | FastAPI endpoints |
 | Celery tasks | `workers/tasks_impl.py` | Task implementations |
 | Config types | `libs/config.py` | frozen dataclasses |
+| Engine profiles / capability bindings | `libs/engines.py` | `engines.toml` (gitignored), `engines.example.toml` |
 
 ## CODE MAP
 
@@ -102,7 +103,9 @@ pytest tests/ -v
 ## NOTES
 
 - `CLAUDE.md` exists at root - comprehensive project overview (173 lines)
-- Python 3.11+ required
+- Python 3.11+ required (`tomllib` reads engine config)
+- Engine profiles live in gitignored `engines.toml`; `engines.example.toml` is the template
+- `YOUTUMD_ENGINES_FILE`, `YOUTUMD_ENGINE_<PROFILE>_*`, `YOUTUMD_CAPABILITY_<CAPABILITY>` override profile config
 - obsidian output: `第二大脑/01-内容/{channel}/摘要/`
 - cookies required for age-restricted YouTube videos
 - ASR requires: faster-whisper, playwright-core, Chrome

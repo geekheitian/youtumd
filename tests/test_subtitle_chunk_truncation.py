@@ -2,8 +2,8 @@
 
 A chunk whose model reply stops at the token limit used to be written back as
 if complete, so the saved subtitle lost its tail. These tests cover the pure
-truncation detector, the per-chunk fallback in both enhancement providers, and
-the translation path.
+truncation detector, the per-chunk fallback in the OpenAI-compatible client,
+and the translation path.
 """
 
 import contextlib
@@ -14,8 +14,14 @@ from pathlib import Path
 from unittest import mock
 
 import youtumd as tool
+from libs.ai import (
+    Completion,
+    enhance_subtitle_chunk_with_profile,
+    enhance_subtitle_text_with_profile,
+    translate_subtitle_with_profile,
+)
 from libs.ai import _utils
-from libs.ai.minimax import Completion
+from libs.engines import EngineProfile
 
 
 MARKED_LINES = '\n'.join(
@@ -30,8 +36,18 @@ def make_config() -> tool.AppConfig:
         default_channel_url=tool.DEFAULT_CHANNEL,
         default_channel_name=tool.DEFAULT_CHANNEL_NAME,
         default_limit=1,
-        minimax_base_url=tool.DEFAULT_MINIMAX_BASE_URL,
-        minimax_model=tool.DEFAULT_MINIMAX_MODEL,
+    )
+
+
+def make_profile() -> EngineProfile:
+    return EngineProfile(
+        name='deepseek',
+        kind='openai',
+        settings={
+            'base_url': 'https://api.example.test/v1',
+            'model': 'test-model',
+            'api_key': 'test-key',
+        },
     )
 
 
@@ -67,20 +83,20 @@ class DetectTruncationTests(unittest.TestCase):
         self.assertIn('结束原因=length', warning)
 
 
-class MinimaxChunkFallbackTests(unittest.TestCase):
-    @mock.patch('youtumd.call_minimax_result')
+class ChunkFallbackTests(unittest.TestCase):
+    @mock.patch('libs.ai.openai_client.call_openai_result')
     def test_truncated_chunk_falls_back_to_original(self, mock_call):
         mock_call.return_value = Completion(text='前两行\n第三行', finish_reason='length')
-        result = tool.enhance_subtitle_chunk_with_minimax(
+        result = enhance_subtitle_chunk_with_profile(
+            profile=make_profile(),
             title='测试标题',
             chunk=MARKED_LINES,
-            config=make_config(),
             chunk_label='1/2',
             max_chars=1800,
         )
         self.assertEqual(result, [MARKED_LINES.strip()])
 
-    @mock.patch('youtumd.call_minimax_result')
+    @mock.patch('libs.ai.openai_client.call_openai_result')
     def test_retry_still_truncated_logs_and_falls_back(self, mock_call):
         chunk = '\n'.join('[00:00:01] ' + '字幕内容' * 30 for _ in range(8))
         truncated = '[00:00:01] 前两行\n第二行'
@@ -88,10 +104,10 @@ class MinimaxChunkFallbackTests(unittest.TestCase):
 
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
-            result = tool.enhance_subtitle_chunk_with_minimax(
+            result = enhance_subtitle_chunk_with_profile(
+                profile=make_profile(),
                 title='测试标题',
                 chunk=chunk,
-                config=make_config(),
                 chunk_label='2/3',
                 max_chars=1800,
             )
@@ -103,14 +119,14 @@ class MinimaxChunkFallbackTests(unittest.TestCase):
         self.assertIn('输出行数=2', logs)
         self.assertIn('结束原因=length', logs)
 
-    @mock.patch('youtumd.call_minimax_result')
+    @mock.patch('libs.ai.openai_client.call_openai_result')
     def test_complete_chunk_output_is_used_unchanged(self, mock_call):
         chunk = '原始字幕内容，需要补充标点。'
         mock_call.return_value = Completion(text='原始字幕内容，需要补充标点。', finish_reason='stop')
-        result = tool.enhance_subtitle_chunk_with_minimax(
+        result = enhance_subtitle_chunk_with_profile(
+            profile=make_profile(),
             title='测试标题',
             chunk=chunk,
-            config=make_config(),
             chunk_label='1/1',
             max_chars=1800,
         )
@@ -119,14 +135,14 @@ class MinimaxChunkFallbackTests(unittest.TestCase):
 
 class WholeSubtitleFallbackTests(unittest.TestCase):
     def build_two_chunks(self):
-        first = '被截断的片段 ' + '甲' * 1300 + ' [00:00:01]'
-        second = '乙' * 1300 + ' [00:05:00]'
+        first = '被截断的片段 ' + '甲' * 6000 + ' [00:00:01]'
+        second = '乙' * 6000 + ' [00:05:00]'
         return first, second, f'{first} {second}'
 
-    @mock.patch('youtumd.call_minimax_result')
+    @mock.patch('libs.ai.openai_client.call_openai_result')
     def test_truncated_chunk_keeps_lines_and_timeline_while_other_chunk_enhances(self, mock_call):
         first, _second, subtitle_text = self.build_two_chunks()
-        enhanced_second = '乙' * 1280 + '。 [00:05:00]'
+        enhanced_second = '乙' * 5980 + '。 [00:05:00]'
 
         def fake_call(**kwargs):
             if '乙' in kwargs['prompt']:
@@ -134,10 +150,10 @@ class WholeSubtitleFallbackTests(unittest.TestCase):
             return Completion(text='只保留第一句。', finish_reason='length')
 
         mock_call.side_effect = fake_call
-        output = tool.enhance_subtitle_text_with_minimax(
+        output = enhance_subtitle_text_with_profile(
+            profile=make_profile(),
             title='测试标题',
             subtitle_text=subtitle_text,
-            config=make_config(),
         )
 
         blocks = output.split('\n\n')
@@ -149,10 +165,10 @@ class WholeSubtitleFallbackTests(unittest.TestCase):
             subtitle_text.count('[00:'),
         )
 
-    @mock.patch('youtumd.call_minimax_result')
+    @mock.patch('libs.ai.openai_client.call_openai_result')
     def test_retry_success_replaces_truncated_output(self, mock_call):
-        chunk = '被截断的片段 ' + '甲' * 1300
-        retried = '甲' * 620 + '。'
+        chunk = '被截断的片段 ' + '甲' * 6000
+        retried = '甲' * 5000 + '。'
         calls = {'count': 0}
 
         def fake_call(**kwargs):
@@ -162,17 +178,17 @@ class WholeSubtitleFallbackTests(unittest.TestCase):
             return Completion(text=retried, finish_reason='stop')
 
         mock_call.side_effect = fake_call
-        output = tool.enhance_subtitle_text_with_minimax(
+        output = enhance_subtitle_text_with_profile(
+            profile=make_profile(),
             title='测试标题',
             subtitle_text=chunk,
-            config=make_config(),
         )
         self.assertIn(retried, output)
         self.assertNotEqual(output.strip(), chunk.strip())
 
 
 class RealSplitFallbackTests(unittest.TestCase):
-    @mock.patch('youtumd.call_minimax_result')
+    @mock.patch('libs.ai.openai_client.call_openai_result')
     def test_real_split_keeps_lines_and_half_body_falls_back(self, mock_call):
         subtitle_text = '\n'.join(
             f'[00:00:{index:02d}] 字' for index in range(1, 61)
@@ -192,10 +208,10 @@ class RealSplitFallbackTests(unittest.TestCase):
         mock_call.return_value = Completion(text=half_body, finish_reason='stop')
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
-            result = tool.enhance_subtitle_text_with_minimax(
+            result = enhance_subtitle_text_with_profile(
+                profile=make_profile(),
                 title='测试标题',
                 subtitle_text=subtitle_text,
-                config=make_config(),
             )
 
         self.assertEqual(result, subtitle_text.strip())
@@ -207,16 +223,16 @@ class RealSplitFallbackTests(unittest.TestCase):
         self.assertIn('结束原因=stop', logs)
 
 
-class DeepseekChunkFallbackTests(unittest.TestCase):
-    @mock.patch('libs.ai.deepseek.call_deepseek_result')
-    def test_truncated_deepseek_chunk_falls_back_to_original(self, mock_call):
+class OpenAIChunkFallbackTests(unittest.TestCase):
+    @mock.patch('libs.ai.openai_client.call_openai_result')
+    def test_truncated_chunk_falls_back_to_original(self, mock_call):
         chunk = '原始字幕' * 80
         mock_call.return_value = Completion(text='只输出前半段', finish_reason='length')
-        output = tool.enhance_subtitle_text_with_deepseek('测试标题', chunk)
+        output = enhance_subtitle_text_with_profile(make_profile(), '测试标题', chunk)
         self.assertEqual(output, chunk)
 
-    @mock.patch('libs.ai.deepseek.call_deepseek_result')
-    def test_deepseek_retry_shrunk_subchunk_falls_back_to_original(self, mock_call):
+    @mock.patch('libs.ai.openai_client.call_openai_result')
+    def test_retry_shrunk_subchunk_falls_back_to_original(self, mock_call):
         chunk = '甲' * 6000
         calls = {'count': 0}
 
@@ -227,11 +243,11 @@ class DeepseekChunkFallbackTests(unittest.TestCase):
             return Completion(text='缩水内容', finish_reason='stop')
 
         mock_call.side_effect = fake_call
-        output = tool.enhance_subtitle_text_with_deepseek('测试标题', chunk)
+        output = enhance_subtitle_text_with_profile(make_profile(), '测试标题', chunk)
         self.assertNotIn('缩水内容', output)
         self.assertEqual(output.replace('\n\n', ''), chunk)
 
-    @mock.patch('libs.ai.deepseek.call_deepseek_result')
+    @mock.patch('libs.ai.openai_client.call_openai_result')
     def test_single_line_half_body_with_stop_finish_reason_falls_back(self, mock_call):
         lines = [
             f'这是第{index}句话字幕内容需要整理并补充标点'
@@ -247,12 +263,12 @@ class DeepseekChunkFallbackTests(unittest.TestCase):
         )
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
-            result = tool.enhance_subtitle_text_with_deepseek('测试标题', subtitle_text)
+            result = enhance_subtitle_text_with_profile(make_profile(), '测试标题', subtitle_text)
 
         self.assertEqual(result, subtitle_text)
         self.assertIn('增强后信息量缩水明显', output.getvalue())
 
-    @mock.patch('libs.ai.deepseek.call_deepseek_result')
+    @mock.patch('libs.ai.openai_client.call_openai_result')
     def test_single_line_complete_output_is_used_unchanged(self, mock_call):
         lines = [
             f'这是第{index}句话字幕内容需要整理并补充标点'
@@ -262,21 +278,20 @@ class DeepseekChunkFallbackTests(unittest.TestCase):
         enhanced = subtitle_text.replace('内容', '内容，')
         mock_call.return_value = Completion(text=enhanced, finish_reason='stop')
 
-        result = tool.enhance_subtitle_text_with_deepseek('测试标题', subtitle_text)
+        result = enhance_subtitle_text_with_profile(make_profile(), '测试标题', subtitle_text)
         self.assertEqual(result, enhanced)
 
-    @mock.patch('libs.ai.deepseek.call_deepseek_result')
-    def test_complete_deepseek_output_is_used_unchanged(self, mock_call):
+    @mock.patch('libs.ai.openai_client.call_openai_result')
+    def test_complete_output_is_used_unchanged(self, mock_call):
         chunk = '原始字幕内容需要整理，' * 8
         mock_call.return_value = Completion(text=chunk, finish_reason='stop')
-        output = tool.enhance_subtitle_text_with_deepseek('测试标题', chunk)
+        output = enhance_subtitle_text_with_profile(make_profile(), '测试标题', chunk)
         self.assertEqual(output, chunk)
 
 
 class TranslationFallbackTests(unittest.TestCase):
     def test_truncated_translation_falls_back_to_original_chunk(self):
         payload = {
-            'base_resp': {'status_code': 0},
             'choices': [
                 {
                     'message': {'content': '只翻译了前半句'},
@@ -296,9 +311,8 @@ class TranslationFallbackTests(unittest.TestCase):
                 return json.dumps(payload).encode('utf-8')
 
         text = 'hello world this is the subtitle body'
-        with mock.patch.dict('os.environ', {'MINIMAX_API_KEY': 'fake-key'}):
-            with mock.patch('libs.ai.minimax.urllib.request.urlopen', return_value=FakeResponse()):
-                output = tool.translate_subtitle_to_chinese(text, make_config())
+        with mock.patch('libs.ai.openai_client.urllib.request.urlopen', return_value=FakeResponse()):
+            output = translate_subtitle_with_profile(make_profile(), text)
         self.assertEqual(output, text)
 
 

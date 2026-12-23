@@ -54,8 +54,6 @@ class BilibiliToolTests(unittest.TestCase):
                 default_channel_url=config.default_channel_url,
                 default_channel_name=config.default_channel_name,
                 default_limit=config.default_limit,
-                minimax_base_url=config.minimax_base_url,
-                minimax_model=config.minimax_model,
             )
             context = tool.build_space_context("https://space.bilibili.com/513194466/video", config)
             context.summaries_dir.mkdir(parents=True, exist_ok=True)
@@ -77,8 +75,6 @@ class BilibiliToolTests(unittest.TestCase):
                 default_channel_url=config.default_channel_url,
                 default_channel_name=config.default_channel_name,
                 default_limit=config.default_limit,
-                minimax_base_url=config.minimax_base_url,
-                minimax_model=config.minimax_model,
             )
             context = tool.build_space_context("https://space.bilibili.com/513194466/video", config)
             context.summaries_dir.mkdir(parents=True, exist_ok=True)
@@ -138,8 +134,6 @@ class BilibiliToolTests(unittest.TestCase):
                 default_channel_url=config.default_channel_url,
                 default_channel_name=config.default_channel_name,
                 default_limit=config.default_limit,
-                minimax_base_url=config.minimax_base_url,
-                minimax_model=config.minimax_model,
             )
             context = tool.build_space_context("https://space.bilibili.com/513194466/video", config)
             context.subtitles_dir.mkdir(parents=True, exist_ok=True)

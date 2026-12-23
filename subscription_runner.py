@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 from dotenv import load_dotenv
-load_dotenv()  # 加载 .env 中的 MINIMAX_API_KEY 等变量
+load_dotenv()  # 加载 .env 中的 DASHSCOPE_API_KEY 等变量
 
 import youtumd as shared
 from platform_adapters import get_adapter
@@ -43,8 +43,6 @@ def build_config(args: argparse.Namespace) -> shared.AppConfig:
             default_channel_url=config.default_channel_url,
             default_channel_name=config.default_channel_name,
             default_limit=args.default_limit,
-            minimax_base_url=config.minimax_base_url,
-            minimax_model=config.minimax_model,
         )
     if args.content_subdir or args.default_limit != config.default_limit:
         return shared.AppConfig(
@@ -53,8 +51,6 @@ def build_config(args: argparse.Namespace) -> shared.AppConfig:
             default_channel_url=config.default_channel_url,
             default_channel_name=config.default_channel_name,
             default_limit=args.default_limit,
-            minimax_base_url=config.minimax_base_url,
-            minimax_model=config.minimax_model,
         )
     return config
 
@@ -157,6 +153,7 @@ def main() -> None:
         return
 
     config = build_config(args)
+    shared.print_engine_bindings()
     subscriptions = load_subscriptions(args.subscriptions_file)
     subscriptions = select_subscriptions(subscriptions, args.name, args.platform)
 

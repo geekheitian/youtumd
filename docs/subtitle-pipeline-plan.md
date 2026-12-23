@@ -108,7 +108,7 @@ pending → fetching → text_ready → summarizing → done
 ## 7. 摘要
 
 - 输入永远是 `text_ready` 的本地文件，不碰网络抓取。
-- provider 链可替换：本地模型 → API（MiniMax / DashScope），配置选择。
+- provider 链可替换：本地模型 → API（OpenAI 兼容引擎档案 / DashScope），配置选择。
 - 长文本按章节切块，逐块摘要后合并，保留时间轴引用。
 - 输出固定结构：核心主题 / 关键观点 / 重要结论 / 可行动点。
 - 原文与摘要分开存，允许只重跑摘要。
@@ -121,7 +121,7 @@ pending → fetching → text_ready → summarizing → done
 languages: [zh-Hans, en]      # 语言优先序
 allow_asr: false              # 是否允许 ASR 兜底
 providers: [manual, auto, cookies]  # 允许的取文本路线
-summary_model: minimax        # 摘要模型
+summary_model: deepseek       # 摘要模型（engines.toml 引擎档案）
 ```
 
 cookies、token、出口 key 只从环境变量或 cookies 文件读取，不进仓库。
