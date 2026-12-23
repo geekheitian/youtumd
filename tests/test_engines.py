@@ -135,6 +135,9 @@ transcribe = "local"
 kind = "openai"
 model = "deepseek-model"
 api_key = "sk-file"
+
+[capabilities]
+summary = "deepseek"
 """
         with tempfile.TemporaryDirectory() as tmpdir:
             path = write_engines(Path(tmpdir), content)
@@ -159,6 +162,9 @@ max_seconds = 1800
 navigation_timeout_seconds = 60
 capture_retries = 2
 network_timeout_seconds = 15
+
+[capabilities]
+transcribe = "local"
 """
         with tempfile.TemporaryDirectory() as tmpdir:
             path = write_engines(Path(tmpdir), content)
@@ -236,12 +242,89 @@ summary = "deepseek"
         self.assertIn("deepseek", message)
         self.assertIn("api_key", message)
 
+    def test_unbound_profiles_are_ignored_even_when_invalid(self):
+        content = """
+[engines]
+unused_scalar = "not-a-table"
+
+[engines.deepseek]
+kind = "openai"
+base_url = "https://api.deepseek.example/v1"
+model = "deepseek-model"
+api_key = "sk-file"
+
+[engines.unused_missing]
+kind = "openai"
+model = "missing-base-url"
+
+[engines.unused_kind]
+kind = "not-a-real-kind"
+
+[capabilities]
+summary = "deepseek"
+"""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = write_engines(Path(tmpdir), content)
+            registry = load_engines(env={}, path=path)
+        self.assertEqual(set(registry.profiles), {"deepseek"})
+        self.assertEqual(registry.profile_for("summary").name, "deepseek")
+
+    def test_env_capability_binding_still_validates_target_profile(self):
+        content = """
+[engines.deepseek]
+kind = "openai"
+base_url = "https://api.deepseek.example/v1"
+model = "deepseek-model"
+api_key = "sk-file"
+
+[engines.alt]
+kind = "openai"
+model = "alt-model"
+api_key = "sk-alt"
+
+[capabilities]
+summary = "deepseek"
+"""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = write_engines(Path(tmpdir), content)
+            registry = load_engines(env={}, path=path)
+            self.assertNotIn("alt", registry.profiles)
+            with self.assertRaises(ValueError) as ctx:
+                load_engines(
+                    env={"YOUTUMD_CAPABILITY_SUMMARY": "alt"},
+                    path=path,
+                )
+        message = str(ctx.exception)
+        self.assertIn("alt", message)
+        self.assertIn("base_url", message)
+
+    def test_bound_profile_wrong_field_type_reports_profile_and_field(self):
+        content = """
+[engines.deepseek]
+kind = "openai"
+base_url = 123
+model = "deepseek-model"
+api_key = "sk-file"
+
+[capabilities]
+summary = "deepseek"
+"""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = write_engines(Path(tmpdir), content)
+            with self.assertRaises(ValueError) as ctx:
+                load_engines(env={}, path=path)
+        message = str(ctx.exception)
+        self.assertIn("deepseek", message)
+        self.assertIn("base_url", message)
+
     def test_invalid_toml_raises_clear_error(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             path = write_engines(Path(tmpdir), "[engines.deepseek\nkind = ")
             with self.assertRaises(ValueError) as ctx:
                 load_engines(env={}, path=path)
-        self.assertIn("解析失败", str(ctx.exception))
+        message = str(ctx.exception)
+        self.assertIn("解析失败", message)
+        self.assertIn(str(path), message)
 
     def test_binding_print_contains_profile_and_model_without_key(self):
         content = OPENAI_PROFILE + """

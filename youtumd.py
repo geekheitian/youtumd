@@ -64,6 +64,7 @@ from libs.config import (
     get_env_path,
     get_video_dates,
     load_config,
+    load_dotenv,
     parse_transcript_sources,
     sanitize_filename,
 )
@@ -95,6 +96,7 @@ from libs.ai import (
 )
 from libs.engines import (
     LOCAL_ASR_FIELD_ENV_VARS,
+    load_engine_registry_or_exit,
     print_engine_bindings,
     resolve_capability,
 )
@@ -1503,11 +1505,8 @@ def process_all_channels(
 # ===========================================================================
 
 def main() -> None:
-    load_config()  # this actually just calls load_dotenv internally now
-    from libs.config import load_dotenv
     load_dotenv()
     config = load_config()
-    print_engine_bindings()
 
     parser = argparse.ArgumentParser(description="YouTube 视频字幕摘要工具")
     parser.add_argument(
@@ -1533,6 +1532,9 @@ def main() -> None:
     )
 
     args = parser.parse_args()
+
+    # 引擎配置在参数解析之后加载：配置有误时仍可正常使用 --help / --version。
+    print_engine_bindings(load_engine_registry_or_exit())
 
     if args.base_dir:
         config = replace(

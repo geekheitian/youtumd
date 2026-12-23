@@ -711,9 +711,13 @@ def process_video(
 def main() -> None:
     shared.load_dotenv()
     config = load_config()
-    shared.print_engine_bindings()
 
     parser = argparse.ArgumentParser(description="Bilibili 空间字幕摘要工具")
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"%(prog)s {__import__('libs.version', fromlist=['get_package_version']).get_package_version()}",
+    )
     parser.add_argument("--space-url", "-s", default=config.default_channel_url, help="Bilibili 空间 URL")
     parser.add_argument("--name", help="覆盖输出目录名称")
     parser.add_argument("--limit", "-l", type=int, default=config.default_limit, help="处理视频数量")
@@ -724,6 +728,8 @@ def main() -> None:
     parser.add_argument("--cookies-file", help="Bilibili cookies 文件路径")
     parser.add_argument("--cookies-from-browser", help="从浏览器读取 cookies，例如 chrome、safari")
     args = parser.parse_args()
+    # 引擎配置在参数解析之后加载：配置有误时仍可正常使用 --help。
+    shared.print_engine_bindings(shared.load_engine_registry_or_exit())
 
     if args.base_dir:
         config = shared.AppConfig(

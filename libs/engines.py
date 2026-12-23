@@ -138,11 +138,16 @@ def load_engines(
     if not isinstance(raw_capabilities, dict):
         raise ValueError(f"引擎配置 {engines_path} 的 [capabilities] 必须是表")
 
+    capabilities = _parse_capabilities(raw_capabilities, active_env)
+    bound_profile_names = {
+        profile_name for profile_name in capabilities.values() if profile_name
+    }
+    # 未绑定的档案不参与加载：它们缺字段或类型错误不应阻塞无关能力。
     profiles = {
         name: _parse_profile(name, raw_profile, active_env)
         for name, raw_profile in raw_profiles.items()
+        if name in bound_profile_names
     }
-    capabilities = _parse_capabilities(raw_capabilities, active_env)
     _validate_bindings(capabilities, profiles)
     return EngineRegistry(
         profiles=profiles,
@@ -179,6 +184,24 @@ def format_engine_bindings(registry: Optional[EngineRegistry] = None) -> str:
 def print_engine_bindings(registry: Optional[EngineRegistry] = None) -> None:
     """Print capability bindings once at CLI startup; API keys stay private."""
     print(format_engine_bindings(registry))
+
+
+def format_engine_config_error(engines_path: Path, error: ValueError) -> str:
+    """Build the single-line startup error without leaking any secret values."""
+    reason = str(error)
+    if reason.startswith(f"引擎配置 {engines_path}"):
+        return f"   ❌ {reason}"
+    return f"   ❌ 引擎配置 {engines_path} 有误：{reason}"
+
+
+def load_engine_registry_or_exit(env: Optional[Mapping[str, str]] = None) -> EngineRegistry:
+    """Load engines for a CLI entry point, printing one error line and exiting 1 on failure."""
+    engines_path = resolve_engines_path(env)
+    try:
+        return load_engines(env=env, path=engines_path)
+    except ValueError as error:
+        print(format_engine_config_error(engines_path, error))
+        raise SystemExit(1) from None
 
 
 def _read_toml(path: Path) -> Dict[str, object]:

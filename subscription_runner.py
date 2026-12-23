@@ -19,6 +19,11 @@ from subscriptions import Subscription, load_subscriptions
 def parse_args() -> argparse.Namespace:
     config = shared.load_config()
     parser = argparse.ArgumentParser(description='统一订阅入口（YouTube / Bilibili / Douyin scaffold）')
+    parser.add_argument(
+        '--version',
+        action='version',
+        version=f"%(prog)s {__import__('libs.version', fromlist=['get_package_version']).get_package_version()}",
+    )
     parser.add_argument('--all-subscriptions', action='store_true', help='处理 subscriptions.yaml 中所有启用订阅')
     parser.add_argument('--subscriptions-file', type=Path, default=None, help='指定 subscriptions.yaml 路径')
     parser.add_argument('--name', help='只处理指定订阅名称')
@@ -153,7 +158,8 @@ def main() -> None:
         return
 
     config = build_config(args)
-    shared.print_engine_bindings()
+    # 引擎配置在参数解析之后加载：配置有误时仍可正常使用 --help。
+    shared.print_engine_bindings(shared.load_engine_registry_or_exit())
     subscriptions = load_subscriptions(args.subscriptions_file)
     subscriptions = select_subscriptions(subscriptions, args.name, args.platform)
 
