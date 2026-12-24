@@ -14,6 +14,8 @@ from libs.ai._utils import (
 )
 from libs.ai.openai_client import call_openai, call_openai_result
 from libs.ai.capabilities import (
+    CORRECTION_CHUNK_CHARS,
+    CORRECTION_MAX_TOKENS,
     enhance_subtitle_chunk_with_profile,
     enhance_subtitle_text_with_profile,
     generate_summary_with_profile,

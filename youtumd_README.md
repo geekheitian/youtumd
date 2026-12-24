@@ -152,7 +152,9 @@ python3 youtumd.py --content-subdir "01-内容"
 主配置为单文件 `engines.toml`（模板见 `engines.example.toml`），用 Python 3.11+ 标准库 `tomllib` 解析，不引入新依赖。
 
 - `[engines.<档案名>]` 定义 `kind = "openai"`（`base_url` / `model` / `api_key`）或 `kind = "local_asr"`（python、model、Chrome/playwright、抓音与超时参数）。
+- openai 档案可选字段 `reasoning_effort`（字符串，缺省为空）：非空时作为请求体字段下发，为空时请求体不含该键。只发这一种写法，不发 `thinking` / `enable_thinking`；直连严格校验未知字段的端点因此不受影响。需要关闭推理时一般填 `none`。
 - `[capabilities]` 把 `enhance` / `summary` / `translate` / `correct` / `title` / `transcribe` 绑到档案。
+- ASR 纠错按 10000 字符分块请求，`max_tokens=12000`；单块请求失败、被截断或内容缩水只回退该块原文。
 - `YOUTUMD_ENGINES_FILE` 可指定其他配置文件路径；未指定时读仓库根 `engines.toml`。文件不存在时所有能力视为未配置，走原有回退。
 - 字段缺失或解析失败会抛出明确错误，指出档案名与字段名，不会静默取默认值。
 - 启动时打印一次各能力使用的档案与模型，不输出 key。
@@ -165,6 +167,7 @@ python3 youtumd.py --content-subdir "01-内容"
 | `YOUTUMD_ENGINE_<档案名>_API_KEY` | 覆盖该档案 `api_key`（档案名 `-` 换成 `_` 并大写） | 可选 |
 | `YOUTUMD_ENGINE_<档案名>_BASE_URL` | 覆盖该档案 `base_url` | 可选 |
 | `YOUTUMD_ENGINE_<档案名>_MODEL` | 覆盖该档案 `model` | 可选 |
+| `YOUTUMD_ENGINE_<档案名>_REASONING_EFFORT` | 覆盖该档案 `reasoning_effort`（如 `none` 关闭推理）；设为空字符串不覆盖 | 可选 |
 | `YOUTUMD_CAPABILITY_<能力>` | 覆盖能力绑定，如 `YOUTUMD_CAPABILITY_TRANSLATE=deepseek-alt` | 可选 |
 | `DEEPSEEK_API_KEY` | `deepseek` 档案的 `api_key` 覆盖 | 可选 |
 | `DEEPSEEK_BASE_URL` | `deepseek` 档案的 `base_url` 覆盖 | 可选 |

@@ -3,6 +3,8 @@ kind = "openai"
 base_url = "https://api.deepseek.com/v1"
 model = "deepseek-v4-flash"
 api_key = "sk-替换成你的key"
+# 可选：非空时作为请求体字段下发（如 "none" 关闭推理）；留空则请求体不含该键
+# reasoning_effort = "none"
 
 # 第二个订阅可以再建一个档案，换订阅只改下面这一行
 # [engines.deepseek-alt]

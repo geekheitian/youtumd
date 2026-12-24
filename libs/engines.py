@@ -28,6 +28,9 @@ TEXT_CAPABILITIES: Tuple[str, ...] = (
 ALL_CAPABILITIES: Tuple[str, ...] = TEXT_CAPABILITIES + (CAPABILITY_TRANSCRIBE,)
 
 OPENAI_STRING_FIELDS: Tuple[str, ...] = ("base_url", "model", "api_key")
+# reasoning_effort 是可选开关：缺省为空时请求体不带该键，
+# 这样严格校验未知字段的端点不会因为多一个键而拒绝请求。
+OPENAI_OPTIONAL_STRING_FIELDS: Tuple[str, ...] = ("reasoning_effort",)
 OPENAI_REQUIRED_FIELDS: Tuple[str, ...] = ("base_url", "model")
 
 LOCAL_ASR_STRING_FIELDS: Tuple[str, ...] = (
@@ -253,6 +256,11 @@ def _parse_openai_settings(
         if not isinstance(raw_value, str):
             raise ValueError(f"档案 {name} 字段 {field_name} 必须是字符串")
         settings[field_name] = raw_value.strip()
+    for field_name in OPENAI_OPTIONAL_STRING_FIELDS:
+        raw_value = raw_profile.get(field_name, "")
+        if not isinstance(raw_value, str):
+            raise ValueError(f"档案 {name} 字段 {field_name} 必须是字符串")
+        settings[field_name] = raw_value.strip()
 
     if name == DEEPSEEK_PROFILE_NAME:
         _apply_env_string_fields(settings, DEEPSEEK_ENV_FIELDS, env)
@@ -262,6 +270,7 @@ def _parse_openai_settings(
         f"{env_prefix}API_KEY": "api_key",
         f"{env_prefix}BASE_URL": "base_url",
         f"{env_prefix}MODEL": "model",
+        f"{env_prefix}REASONING_EFFORT": "reasoning_effort",
     }
     _apply_env_string_fields(settings, generic_env_fields, env)
     _validate_openai_settings(name, raw_profile, settings, env)
