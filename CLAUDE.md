@@ -64,7 +64,7 @@ python3 subscription_runner.py --platform youtube --name "BestPartners"
 | Variable | Purpose |
 |----------|---------|
 | `YOUTUMD_ENGINES_FILE` | Optional path to engines.toml (default: repo root) |
-| `YOUTUMD_ENGINE_<PROFILE>_API_KEY` / `_BASE_URL` / `_MODEL` | Override engine profile fields |
+| `YOUTUMD_ENGINE_<PROFILE>_API_KEY` / `_BASE_URL` / `_MODEL` / `_REASONING_EFFORT` | Override engine profile fields |
 | `YOUTUMD_CAPABILITY_<CAPABILITY>` | Override capability-to-profile binding |
 | `DEEPSEEK_API_KEY` / `DEEPSEEK_BASE_URL` / `DEEPSEEK_MODEL` | Legacy overrides for the `deepseek` profile |
 | `DASHSCOPE_API_KEY` | Fallback AI for summary generation |

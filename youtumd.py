@@ -81,6 +81,8 @@ from libs.transcript import (
 )
 from libs.transcript._utils import run_command
 from libs.ai import (
+    CORRECTION_CHUNK_CHARS,
+    CORRECTION_MAX_TOKENS,
     Completion,
     call_openai_result,
     detect_truncation,
@@ -96,6 +98,7 @@ from libs.ai import (
 )
 from libs.engines import (
     LOCAL_ASR_FIELD_ENV_VARS,
+    EngineProfile,
     load_engine_registry_or_exit,
     print_engine_bindings,
     resolve_capability,
@@ -822,19 +825,52 @@ def correct_asr_text(
     config: AppConfig,
     glossary: Optional[Glossary] = None,
 ) -> str:
-    """对 ASR 文本做轻量纠错与规范化。"""
+    """对 ASR 文本做轻量纠错与规范化，按长度分块请求。"""
     profile = resolve_capability('correct')
     if profile is None:
         print("   ⚠️ ASR 纠错不可用，使用原始转写文本")
         return asr_text
 
+    chunks = split_text_for_model(asr_text, max_chars=CORRECTION_CHUNK_CHARS)
+    if not chunks:
+        return asr_text
+
+    glossary_hint = build_glossary_hint(glossary)
+    parts: List[str] = []
+    total = len(chunks)
+    for index, chunk in enumerate(chunks, start=1):
+        label = f"ASR {index}/{total}"
+        if total > 1:
+            print(f"   ✍️ ASR 纠错片段 {index}/{total}")
+        parts.append(
+            _correct_asr_chunk(
+                profile=profile,
+                title=title,
+                chunk=chunk,
+                glossary_hint=glossary_hint,
+                label=label,
+            )
+        )
+
+    print("   ✍️ 已完成 ASR 纠错")
+    return "\n".join(parts)
+
+
+def _correct_asr_chunk(
+    profile: EngineProfile,
+    title: str,
+    chunk: str,
+    glossary_hint: str,
+    label: str,
+) -> str:
+    """纠错单个片段；失败、截断或过度压缩时只回退该片段原文。"""
     prompt = f"""请将以下 ASR 自动转写文本整理成适合阅读的中文字幕正文。
 
 要求：
 1. 只做纠错与整理：修正明显的同音/近音识别错误、补全标点、修正断句、统一中英文大小写与空格。
 2. 严格保留原意，不要总结、不要删减关键事实、不要新增信息。
 3. 保持原有叙述顺序。
-4. 输出纯正文段落，不要标题、不要列表、不要说明、不要 <think>。
+4. 输出纯正文段落，不要标题、不要列表、不要说明、不要  thinking。
 5. 遇到明显的产品名、品牌名、术语、人名时，优先按"术语提示"纠正。
 6. 如果某个词无法确定，保留原词或使用最保守写法，不要强行猜测。
 7. 只处理当前文本本身，不要补写上下文。
@@ -842,32 +878,38 @@ def correct_asr_text(
 视频标题：{title}
 
 术语提示：
-{build_glossary_hint(glossary)}
+{glossary_hint}
 
 ASR 文本：
-{asr_text}
+{chunk}
 """
-    result = call_openai_result(
+    result = _request_asr_correction(profile, prompt)
+    if result is None:
+        print(f"   ⚠️ {label} 纠错不可用，保留该片段原始文本")
+        return chunk.strip()
+    if detect_truncation(chunk, result.text, result.finish_reason) is not None:
+        print(format_truncation_warning(label, chunk, result.text, result.finish_reason))
+        print(f"   ⚠️ {label} 纠错结果被截断，保留该片段原始文本")
+        return chunk.strip()
+    if not preserves_enough_content(chunk, result.text, min_ratio=0.85):
+        print(f"   ⚠️ {label} 纠错后信息量缩水，保留该片段原始文本")
+        return chunk.strip()
+    return result.text
+
+
+def _request_asr_correction(
+    profile: EngineProfile,
+    prompt: str,
+) -> Optional[Completion]:
+    """发起单块纠错请求，保留 finish_reason 供完整性判定。"""
+    return call_openai_result(
         profile=profile,
         prompt=prompt,
         system_prompt='你是一个专业的中文视频字幕校对编辑。',
-        max_tokens=12000,
+        max_tokens=CORRECTION_MAX_TOKENS,
         temperature=0.1,
         timeout=120,
     )
-    if result is None:
-        print("   ⚠️ ASR 纠错不可用，使用原始转写文本")
-        return asr_text
-    corrected = result.text
-    if detect_truncation(asr_text, corrected, result.finish_reason) is not None:
-        print(format_truncation_warning('ASR 全文', asr_text, corrected, result.finish_reason))
-        print("   ⚠️ ASR 纠错结果被截断，保留原始转写文本")
-        return asr_text
-    if preserves_enough_content(asr_text, corrected, min_ratio=0.85):
-        print("   ✍️ 已完成 ASR 纠错")
-        return corrected
-    print("   ⚠️ ASR 纠错后信息量缩水，保留原始转写文本")
-    return asr_text
 
 
 def translate_subtitle_to_chinese(subtitle_text: str, config: AppConfig) -> Optional[str]:

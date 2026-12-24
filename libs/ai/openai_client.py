@@ -35,6 +35,10 @@ def call_openai_result(
         "max_tokens": max_tokens,
         "temperature": temperature,
     }
+    # 只发 reasoning_effort 这一种写法，且仅在档案显式配置时下发。
+    reasoning_effort = profile.text("reasoning_effort")
+    if reasoning_effort:
+        payload["reasoning_effort"] = reasoning_effort
     request = urllib.request.Request(
         f"{base_url}/chat/completions",
         data=json.dumps(payload).encode("utf-8"),

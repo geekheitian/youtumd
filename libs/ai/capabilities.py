@@ -23,6 +23,10 @@ ENHANCE_MAX_TOKENS = 8000
 TRANSLATION_CHUNK_CHARS = 10000
 TRANSLATION_MAX_TOKENS = 16000
 SUMMARY_MAX_TOKENS = 2200
+# 纠错按长度分块：整段请求在开启推理的档案上会用满 max_tokens 并因
+# finish_reason=length 整段回退，分块后单块截断只损失该块。
+CORRECTION_CHUNK_CHARS = 10000
+CORRECTION_MAX_TOKENS = 12000
 
 
 def generate_summary_with_profile(
