@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import urllib.error
 import urllib.request
@@ -95,6 +96,17 @@ def _read_response(
         return None
     except urllib.error.URLError as error:
         print(f"   ⚠️ {profile.name} 连接失败: {error.reason}")
+        return None
+    except (
+        http.client.RemoteDisconnected,
+        http.client.IncompleteRead,
+        ConnectionResetError,
+        ConnectionAbortedError,
+        BrokenPipeError,
+    ) as error:
+        # 远端在响应头或响应体中途断连属于单次请求失败，不是配置错误；
+        # 按失败返回 None，让上层按块回退原文，避免整段纠错被一块拖垮。
+        print(f"   ⚠️ {profile.name} 连接中断: {error}")
         return None
     except TimeoutError:
         print(f"   ⚠️ {profile.name} 请求超时")

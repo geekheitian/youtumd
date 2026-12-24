@@ -92,12 +92,57 @@ class _FakeEndpointHandler(BaseHTTPRequestHandler):
         return
 
 
+DISCONNECT_BEFORE_HEADERS = "disconnect-before-headers"
+DISCONNECT_MID_BODY = "disconnect-mid-body"
+
+
+class _DisconnectingEndpointHandler(BaseHTTPRequestHandler):
+    """同 _FakeEndpointHandler，但可以让单个请求在响应头前后断连。"""
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", 0))
+        payload = json.loads(self.rfile.read(length).decode("utf-8"))
+        self.server.requests.append(payload)
+        index = len(self.server.requests) - 1
+        reply = self.server.responder(index, payload)
+        if reply == DISCONNECT_BEFORE_HEADERS:
+            self._drop()
+            return
+        if reply == DISCONNECT_MID_BODY:
+            data = json.dumps(completion_body("半截响应")).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data[: len(data) // 2])
+            self.wfile.flush()
+            self._drop()
+            return
+        status, body = reply
+        data = json.dumps(body).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _drop(self):
+        """立即关闭连接，客户端侧表现为 RemoteDisconnected 或 IncompleteRead。"""
+        self.close_connection = True
+        self.connection.close()
+
+    def log_message(self, *args):
+        return
+
+
 class FakeEndpoint:
     """Local OpenAI-compatible endpoint on a random 127.0.0.1 port."""
 
+    handler_class = _FakeEndpointHandler
+
     def __init__(self, responder):
         self.requests = []
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), _FakeEndpointHandler)
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), self.handler_class)
         self.server.requests = self.requests
         self.server.responder = responder
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
@@ -115,6 +160,12 @@ class FakeEndpoint:
         self.server.server_close()
         self.thread.join(timeout=5)
         return False
+
+
+class DisconnectingFakeEndpoint(FakeEndpoint):
+    """允许指定请求断连的假端点，用于覆盖远端提前关闭连接。"""
+
+    handler_class = _DisconnectingEndpointHandler
 
 
 def make_app_config(base_dir: Path) -> tool.AppConfig:
@@ -135,7 +186,9 @@ def make_lines(count: int, line_chars: int, tag: str) -> str:
     )
 
 
-class CorrectChunkingTests(unittest.TestCase):
+class CorrectionEndpointMixin:
+    """对假端点跑一次 correct_asr_text 并记录 stdout。"""
+
     printed = ""
 
     def run_correction(self, endpoint, engines_content, asr_text):
@@ -155,6 +208,8 @@ class CorrectChunkingTests(unittest.TestCase):
         self.printed = stdout.getvalue()
         return output
 
+
+class CorrectChunkingTests(CorrectionEndpointMixin, unittest.TestCase):
     def test_long_input_is_split_into_one_request_per_chunk(self):
         asr_text = make_lines(20, 700, "L")
         self.assertGreater(len(asr_text), CORRECTION_CHUNK_CHARS)
@@ -273,6 +328,83 @@ class CorrectChunkingTests(unittest.TestCase):
             output = self.run_correction(endpoint, ENGINE_FILE_TEMPLATE, asr_text)
         self.assertEqual(len(endpoint.requests), 1)
         self.assertEqual(output, asr_text)
+
+
+class RemoteDisconnectTests(CorrectionEndpointMixin, unittest.TestCase):
+    def test_first_chunk_disconnect_keeps_original_and_continues(self):
+        asr_text = make_lines(20, 700, "L")
+        expected_chunks = tool.split_text_for_model(
+            asr_text, max_chars=CORRECTION_CHUNK_CHARS
+        )
+        self.assertEqual(len(expected_chunks), 2)
+
+        def responder(index, payload):
+            if index == 0:
+                return DISCONNECT_BEFORE_HEADERS
+            return echo_chunk(index, payload)
+
+        with DisconnectingFakeEndpoint(responder) as endpoint:
+            output = self.run_correction(endpoint, ENGINE_FILE_TEMPLATE, asr_text)
+
+        self.assertEqual(len(endpoint.requests), len(expected_chunks))
+        second_prompt = endpoint.requests[1]["messages"][1]["content"]
+        self.assertIn(expected_chunks[1], second_prompt)
+        self.assertEqual(output, expected_chunks[0].strip() + "\n" + expected_chunks[1])
+        self.assertIn("ASR 1/2 纠错不可用", self.printed)
+        self.assertIn("连接中断", self.printed)
+
+    def test_middle_chunk_disconnect_leaves_first_and_third_intact(self):
+        asr_text = make_lines(30, 900, "L")
+        expected_chunks = tool.split_text_for_model(
+            asr_text, max_chars=CORRECTION_CHUNK_CHARS
+        )
+        self.assertEqual(len(expected_chunks), 3)
+
+        def responder(index, payload):
+            if index == 1:
+                return DISCONNECT_BEFORE_HEADERS
+            return echo_chunk(index, payload)
+
+        with DisconnectingFakeEndpoint(responder) as endpoint:
+            output = self.run_correction(endpoint, ENGINE_FILE_TEMPLATE, asr_text)
+
+        self.assertEqual(len(endpoint.requests), 3)
+        for index in (0, 2):
+            self.assertIn(
+                expected_chunks[index],
+                endpoint.requests[index]["messages"][1]["content"],
+            )
+        self.assertEqual(
+            output,
+            "\n".join(
+                [
+                    expected_chunks[0],
+                    expected_chunks[1].strip(),
+                    expected_chunks[2],
+                ]
+            ),
+        )
+        self.assertIn("ASR 2/3 纠错不可用", self.printed)
+        self.assertIn("已完成 ASR 纠错", self.printed)
+
+    def test_body_cut_before_complete_response_falls_back_alone(self):
+        asr_text = make_lines(20, 700, "L")
+        expected_chunks = tool.split_text_for_model(
+            asr_text, max_chars=CORRECTION_CHUNK_CHARS
+        )
+        self.assertEqual(len(expected_chunks), 2)
+
+        def responder(index, payload):
+            if index == 0:
+                return DISCONNECT_MID_BODY
+            return echo_chunk(index, payload)
+
+        with DisconnectingFakeEndpoint(responder) as endpoint:
+            output = self.run_correction(endpoint, ENGINE_FILE_TEMPLATE, asr_text)
+
+        self.assertEqual(len(endpoint.requests), 2)
+        self.assertEqual(output, expected_chunks[0].strip() + "\n" + expected_chunks[1])
+        self.assertIn("ASR 1/2 纠错不可用", self.printed)
 
 
 class ReasoningEffortPayloadTests(unittest.TestCase):
