@@ -248,6 +248,25 @@ class CorrectChunkingTests(unittest.TestCase):
         )
         self.assertIn("ASR 1/2 纠错不可用", self.printed)
 
+    def test_all_chunks_fallback_skips_completion_notice(self):
+        asr_text = make_lines(20, 700, "L")
+        expected_chunks = tool.split_text_for_model(
+            asr_text, max_chars=CORRECTION_CHUNK_CHARS
+        )
+
+        def responder(index, payload):
+            return 200, completion_body(chunk_of(payload)[:200], "length")
+
+        with FakeEndpoint(responder) as endpoint:
+            output = self.run_correction(endpoint, ENGINE_FILE_TEMPLATE, asr_text)
+
+        self.assertEqual(len(endpoint.requests), 2)
+        self.assertEqual(
+            output,
+            "\n".join([expected_chunks[0].strip(), expected_chunks[1].strip()]),
+        )
+        self.assertNotIn("已完成 ASR 纠错", self.printed)
+
     def test_short_input_stays_single_request(self):
         asr_text = "Open AI 发布了新模型"
         with FakeEndpoint(echo_chunk) as endpoint:

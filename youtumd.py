@@ -838,21 +838,23 @@ def correct_asr_text(
     glossary_hint = build_glossary_hint(glossary)
     parts: List[str] = []
     total = len(chunks)
+    adopted = False
     for index, chunk in enumerate(chunks, start=1):
         label = f"ASR {index}/{total}"
         if total > 1:
             print(f"   ✍️ ASR 纠错片段 {index}/{total}")
-        parts.append(
-            _correct_asr_chunk(
-                profile=profile,
-                title=title,
-                chunk=chunk,
-                glossary_hint=glossary_hint,
-                label=label,
-            )
+        corrected, used = _correct_asr_chunk(
+            profile=profile,
+            title=title,
+            chunk=chunk,
+            glossary_hint=glossary_hint,
+            label=label,
         )
+        parts.append(corrected)
+        adopted = adopted or used
 
-    print("   ✍️ 已完成 ASR 纠错")
+    if adopted:
+        print("   ✍️ 已完成 ASR 纠错")
     return "\n".join(parts)
 
 
@@ -862,7 +864,7 @@ def _correct_asr_chunk(
     chunk: str,
     glossary_hint: str,
     label: str,
-) -> str:
+) -> Tuple[str, bool]:
     """纠错单个片段；失败、截断或过度压缩时只回退该片段原文。"""
     prompt = f"""请将以下 ASR 自动转写文本整理成适合阅读的中文字幕正文。
 
@@ -870,7 +872,7 @@ def _correct_asr_chunk(
 1. 只做纠错与整理：修正明显的同音/近音识别错误、补全标点、修正断句、统一中英文大小写与空格。
 2. 严格保留原意，不要总结、不要删减关键事实、不要新增信息。
 3. 保持原有叙述顺序。
-4. 输出纯正文段落，不要标题、不要列表、不要说明、不要  thinking。
+4. 输出纯正文段落，不要标题、不要列表、不要说明、不要  <thinking>。
 5. 遇到明显的产品名、品牌名、术语、人名时，优先按"术语提示"纠正。
 6. 如果某个词无法确定，保留原词或使用最保守写法，不要强行猜测。
 7. 只处理当前文本本身，不要补写上下文。
@@ -886,15 +888,15 @@ ASR 文本：
     result = _request_asr_correction(profile, prompt)
     if result is None:
         print(f"   ⚠️ {label} 纠错不可用，保留该片段原始文本")
-        return chunk.strip()
+        return chunk.strip(), False
     if detect_truncation(chunk, result.text, result.finish_reason) is not None:
         print(format_truncation_warning(label, chunk, result.text, result.finish_reason))
         print(f"   ⚠️ {label} 纠错结果被截断，保留该片段原始文本")
-        return chunk.strip()
+        return chunk.strip(), False
     if not preserves_enough_content(chunk, result.text, min_ratio=0.85):
         print(f"   ⚠️ {label} 纠错后信息量缩水，保留该片段原始文本")
-        return chunk.strip()
-    return result.text
+        return chunk.strip(), False
+    return result.text, True
 
 
 def _request_asr_correction(
