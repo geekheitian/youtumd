@@ -8,6 +8,7 @@ that uses it.
 from __future__ import annotations
 
 import json
+import math
 import os
 import time
 from dataclasses import dataclass
@@ -35,7 +36,7 @@ class EgressLimiter:
         entry = self._entry(self._load())
         current = now if now is not None else time.time()
         remaining = float(entry.get("blocked_until", 0.0)) - current
-        return max(0, int(remaining))
+        return max(0, math.ceil(remaining))
 
     def record_rate_limit(self, now: Optional[float] = None) -> int:
         """Record a 429 and return the delay applied to this egress."""

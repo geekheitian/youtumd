@@ -9,6 +9,8 @@ from typing import Dict, List, Optional
 
 import httpx
 
+from libs.transcript.limiter import EgressLimiter
+
 TRANSCRIPT_PANEL_ID = "PAmodern_transcript_view"
 TRANSCRIPT_SEGMENT_KEY = "transcriptSegmentViewModel"
 PANEL_HTTP_TIMEOUT_SECONDS = 30
@@ -118,6 +120,7 @@ def fetch_panel_transcript(
     video_id: str,
     base_url: str,
     client: httpx.Client,
+    limiter: Optional[EgressLimiter] = None,
 ) -> Optional[str]:
     """Fetch the default transcript through get_panel, or None when unavailable."""
     root = base_url.rstrip("/")
@@ -128,6 +131,10 @@ def fetch_panel_transcript(
             headers={"User-Agent": DESKTOP_USER_AGENT},
         )
         page.raise_for_status()
+    except httpx.HTTPStatusError as error:
+        if limiter and error.response.status_code == 429:
+            limiter.record_rate_limit()
+        return None
     except httpx.HTTPError:
         return None
 
@@ -147,6 +154,10 @@ def fetch_panel_transcript(
         )
         response.raise_for_status()
         payload = response.json()
+    except httpx.HTTPStatusError as error:
+        if limiter and error.response.status_code == 429:
+            limiter.record_rate_limit()
+        return None
     except (httpx.HTTPError, ValueError):
         return None
 

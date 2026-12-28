@@ -6,6 +6,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from libs.transcript.limiter import EgressLimiter
 from libs.transcript.panel import (
     collect_cues,
     detect_language,
@@ -50,6 +51,9 @@ def test_detect_language(text, expected):
 
 class PanelFixtureHandler(BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.server.watch_page is None:
+            self.send_error(429)
+            return
         if not self.path.startswith("/watch"):
             self.send_error(404)
             return
@@ -98,3 +102,18 @@ def test_fetch_panel_transcript_end_to_end():
     assert server.last_panel_request["panelId"] == "PAmodern_transcript_view"
     assert server.last_panel_request["params"] == encode_panel_params("WLPBxfKEHkU")
     assert server.last_panel_request["context"]["client"]["clientVersion"] == "2.20250101.00.00"
+
+
+def test_panel_rate_limit_stops_before_post(tmp_path):
+    server = _start_fixture_server()
+    server.watch_page = None
+    limiter = EgressLimiter(state_path=tmp_path / "state.json")
+    try:
+        with httpx.Client(timeout=5, trust_env=False) as client:
+            url = f"http://127.0.0.1:{server.server_port}"
+            assert fetch_panel_transcript("WLPBxfKEHkU", url, client, limiter) is None
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert limiter.wait_seconds() > 0
+    assert server.last_panel_request is None
