@@ -1,6 +1,7 @@
 """Tests for the subtitle provider chain and egress limiter."""
 
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -51,6 +52,7 @@ def test_limiter_backs_off_and_resets(tmp_path):
     assert limiter.wait_seconds(now=1000) == 0
     assert limiter.record_rate_limit(now=1000) == 60
     assert limiter.wait_seconds(now=1030) == 30
+    assert limiter.wait_seconds(now=1059.9) == 1
     assert limiter.record_rate_limit(now=1030) == 120
 
     limiter.record_success()
@@ -87,3 +89,44 @@ def test_fetch_reports_rate_limit_without_retrying(tmp_path, monkeypatch):
     assert result.status == FetchStatus.RATE_LIMITED
     assert result.retry_after == 60
     assert limiter.wait_seconds(now=1000) == 60
+
+
+def test_cli_pauses_egress_across_runs(tmp_path, monkeypatch):
+    executable = tmp_path / "yt-dlp"
+    executable.write_text(
+        f"#!{sys.executable}\n"
+        """import sys
+from pathlib import Path
+with Path('calls').open('a') as log:
+    if '--flat-playlist' in sys.argv:
+        print('channel', file=log)
+        print('one|abcdefghijk|20260101')
+        print('two|lmnopqrstuv|20260102')
+    elif '--list-subs' in sys.argv and not Path('limit-list').exists():
+        print('list', file=log)
+        print('[info] Available subtitles for abcdefghijk:\\nLanguage Name Formats\\nzh-Hans Chinese vtt')
+    else:
+        print('list' if '--list-subs' in sys.argv else 'download', file=log)
+        print('HTTP Error 429: Too Many Requests', file=sys.stderr)
+        sys.exit(1)
+""",
+        encoding="utf-8",
+    )
+    executable.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("YOUTUMD_LIMITER_STATE", str(tmp_path / "state.json"))
+    engines = tmp_path / "engines.toml"
+    engines.write_text("[engines]\n[capabilities]\n")
+    monkeypatch.setenv("YOUTUMD_ENGINES_FILE", str(engines))
+    cli = Path(__file__).resolve().parents[1] / "youtumd.py"
+    cmd = [sys.executable, str(cli), "--base-dir", str(tmp_path), "--transcript-source", "ytdlp",
+           "--channel", "https://www.youtube.com/@Example/videos", "--limit", "2"]
+    calls = tmp_path / "calls"
+    for key in ("first", "first", "second"):
+        monkeypatch.setenv("YOUTUMD_EGRESS_KEY", key)
+        result = subprocess.run(cmd, cwd=tmp_path, capture_output=True, text=True, timeout=20)
+        assert result.returncode == 0, result.stderr
+        assert "429" in result.stdout
+        assert EgressLimiter(state_path=tmp_path / "state.json", egress_key=key).wait_seconds() > 0
+        (tmp_path / "limit-list").touch()
+    assert calls.read_text().splitlines() == ["channel", "list", "download", "channel", "list"]

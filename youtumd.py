@@ -40,6 +40,7 @@ from libs.config import (
     AppConfig,
     ChannelContext,
     SubtitleOption,
+    choose_subtitle_option,
     DEFAULT_CHANNEL,
     DEFAULT_CHANNEL_NAME,
     DEFAULT_LIMIT,
@@ -56,7 +57,6 @@ from libs.config import (
     DEFAULT_ASR_CAPTURE_RETRIES,
     DEFAULT_ASR_NETWORK_TIMEOUT_SECONDS,
     build_channel_context,
-    choose_subtitle_option,
     find_existing_subtitle,
     find_existing_summary,
     get_channel_name,
@@ -73,12 +73,14 @@ from libs.transcript import (
     build_cookie_args,
     detect_language,
     download_subtitle,
-    fetch_panel_transcript,
     get_available_subtitles,
+    fetch_panel_transcript,
     prepare_subtitle_text,
     cleanup_downloaded_subtitle,
     parse_available_subtitles,
 )
+from libs.transcript.limiter import EgressLimiter
+from libs.transcript.providers import FetchStatus, candidate_options, discover_tracks, fetch_subtitle_text
 from libs.transcript._utils import run_command
 from libs.ai import (
     CORRECTION_CHUNK_CHARS,
@@ -1127,73 +1129,54 @@ def parse_transcript_sources_arg(raw: str) -> Tuple[str, ...]:
         raise argparse.ArgumentTypeError(str(error)) from error
 
 
-def fetch_panel_subtitle(video_id: str, youtube_base_url: str) -> Tuple[str, str]:
+def subtitle_limiter() -> EgressLimiter:
+    return EgressLimiter(egress_key=os.environ.get("YOUTUMD_EGRESS_KEY", "").strip() or "default")
+
+
+def subtitles_paused(limiter: EgressLimiter) -> bool:
+    remaining = limiter.wait_seconds()
+    if remaining:
+        print(f"   ⚠️ YouTube 限流（429），当前出口还需等待 {remaining} 秒，请稍后重新运行")
+    return remaining > 0
+
+
+def fetch_panel_subtitle(video_id: str, youtube_base_url: str, limiter: EgressLimiter) -> Tuple[str, str]:
     """Fetch the panel transcript and detect its language."""
     with httpx.Client(timeout=PANEL_HTTP_TIMEOUT_SECONDS) as client:
-        text = fetch_panel_transcript(video_id, youtube_base_url, client)
+        text = fetch_panel_transcript(video_id, youtube_base_url, client, limiter)
     if not text:
         return "", ""
+    limiter.record_success()
     return text, detect_language(text)
-
-
-def choose_downloadable_subtitle(
-    video_id: str,
-    cookies_file: Optional[str],
-    cookies_from_browser: Optional[str],
-) -> Optional[SubtitleOption]:
-    """List yt-dlp subtitles and pick the preferred one."""
-    options = get_available_subtitles(video_id, cookies_file, cookies_from_browser)
-    chosen = choose_subtitle_option(options)
-    if chosen:
-        print(f"   使用字幕: {chosen.code}")
-    return chosen
 
 
 def fetch_ytdlp_subtitle(
     video_id: str,
     context: ChannelContext,
-    option: SubtitleOption,
+    preferred: Tuple[str, ...],
+    limiter: EgressLimiter,
     cookies_file: Optional[str],
     cookies_from_browser: Optional[str],
+    dry_run: bool,
 ) -> Tuple[str, str]:
-    """Download and clean one yt-dlp subtitle track."""
-    subtitle_path = download_subtitle(
-        video_id,
-        context,
-        option,
-        cookies_file=cookies_file,
-        cookies_from_browser=cookies_from_browser,
+    options = discover_tracks(video_id, limiter, cookies_file, cookies_from_browser)
+    if subtitles_paused(limiter):
+        return "", ""
+    if dry_run:
+        candidates = candidate_options(options, preferred)
+        return "", candidates[0].code if candidates else ""
+    result = fetch_subtitle_text(
+        video_id, context, options, preferred, limiter, cookies_file, cookies_from_browser
     )
-    if not subtitle_path:
-        print(f"   ❌ 字幕下载失败")
+    if result.status == FetchStatus.RATE_LIMITED:
+        print(f"   ⚠️ YouTube 限流（429），当前出口暂停 {result.retry_after} 秒")
+        return "", ""
+    if not result.text_path:
         return "", ""
     try:
-        text = prepare_subtitle_text(subtitle_path)
+        return prepare_subtitle_text(result.text_path), result.provider
     finally:
-        cleanup_downloaded_subtitle(subtitle_path)
-    if not text:
-        print(f"   ❌ 字幕清洗失败")
-        return "", ""
-    return text, option.code
-
-
-def acquire_from_source(
-    source: str,
-    video_id: str,
-    context: ChannelContext,
-    config: AppConfig,
-    cookies_file: Optional[str],
-    cookies_from_browser: Optional[str],
-) -> Tuple[str, str]:
-    """Try one subtitle source and return its text and language."""
-    if source == TRANSCRIPT_SOURCE_PANEL:
-        return fetch_panel_subtitle(video_id, config.youtube_base_url)
-    if source == TRANSCRIPT_SOURCE_YTDLP:
-        option = choose_downloadable_subtitle(video_id, cookies_file, cookies_from_browser)
-        if option is None:
-            return "", ""
-        return fetch_ytdlp_subtitle(video_id, context, option, cookies_file, cookies_from_browser)
-    return "", ""
+        cleanup_downloaded_subtitle(result.text_path)
 
 
 def acquire_subtitle_text(
@@ -1203,34 +1186,22 @@ def acquire_subtitle_text(
     cookies_file: Optional[str],
     cookies_from_browser: Optional[str],
 ) -> Tuple[str, str]:
-    """Walk the configured source order until one returns a transcript."""
+    limiter = subtitle_limiter()
     for source in config.subtitle_sources:
-        text, language = acquire_from_source(
-            source, video_id, context, config, cookies_file, cookies_from_browser
-        )
+        if subtitles_paused(limiter):
+            break
+        if source == TRANSCRIPT_SOURCE_PANEL:
+            text, language = fetch_panel_subtitle(video_id, config.youtube_base_url, limiter)
+        elif source == TRANSCRIPT_SOURCE_YTDLP:
+            text, language = fetch_ytdlp_subtitle(
+                video_id, context, ("zh-Hans", "zh-Hant", "zh", "en"), limiter,
+                cookies_file, cookies_from_browser, False,
+            )
+        else:
+            continue
         if text:
             return text, language
     return "", ""
-
-
-def preview_subtitle_sources(
-    video_id: str,
-    config: AppConfig,
-    cookies_file: Optional[str],
-    cookies_from_browser: Optional[str],
-) -> bool:
-    """Dry-run check: list yt-dlp subtitles, never request the panel."""
-    panel_enabled = TRANSCRIPT_SOURCE_PANEL in config.subtitle_sources
-    if panel_enabled:
-        print("   🔍 预览模式：面板字幕路径已启用，跳过请求")
-    if TRANSCRIPT_SOURCE_YTDLP not in config.subtitle_sources:
-        return True
-    option = choose_downloadable_subtitle(video_id, cookies_file, cookies_from_browser)
-    if option or panel_enabled:
-        print("   🔍 预览模式，跳过下载")
-        return True
-    print("   ⚠️ 无可用字幕")
-    return False
 
 
 def process_video_with_translate(
@@ -1263,50 +1234,16 @@ def process_video_with_translate(
     if existing_summary and force:
         print(f"   ♻️ 已存在，按 --force 重新处理: {existing_summary.name}")
 
-    subtitle_options = get_available_subtitles(video_id, cookies_file, cookies_from_browser)
-    if not subtitle_options:
-        print(f"   ⚠️ 无可用字幕")
+    limiter = subtitle_limiter()
+    if subtitles_paused(limiter):
         return False
-
-    # 优先选择 en 字幕用于翻译
-    chosen_option = None
-    for opt in sorted(
-        subtitle_options,
-        key=lambda o: (
-            0 if o.code == "en" else 1 if o.code == "zh-Hans" else 2 if o.code == "zh-Hant" else 3,
-            0 if not o.is_auto else 1,
-        ),
-    ):
-        chosen_option = opt
-        break
-
-    if not chosen_option:
-        print(f"   ⚠️ 无可用字幕")
-        return False
-    print(f"   使用字幕: {chosen_option.code}")
-
-    if dry_run:
-        print(f"   🔍 预览模式，跳过下载")
-        return True
-
-    subtitle_path = download_subtitle(
-        video_id,
-        context,
-        chosen_option,
-        cookies_file=cookies_file,
-        cookies_from_browser=cookies_from_browser,
+    subtitle_text, language = fetch_ytdlp_subtitle(
+        video_id, context, ("en", "zh-Hans", "zh-Hant", "zh"), limiter,
+        cookies_file, cookies_from_browser, dry_run,
     )
-    if not subtitle_path:
-        print(f"   ❌ 字幕下载失败")
-        return False
-
-    try:
-        subtitle_text = prepare_subtitle_text(subtitle_path)
-    finally:
-        cleanup_downloaded_subtitle(subtitle_path)
-
+    if dry_run:
+        return bool(language)
     if not subtitle_text:
-        print(f"   ❌ 字幕清洗失败")
         return False
 
     # 下载 en 字幕 → translate 能力翻译 → 中文摘要
@@ -1366,7 +1303,14 @@ def process_video(
         print(f"   ♻️ 已存在，按 --force 重新处理: {existing_summary.name}")
 
     if dry_run:
-        return preview_subtitle_sources(video_id, config, cookies_file, cookies_from_browser)
+        panel_enabled = TRANSCRIPT_SOURCE_PANEL in config.subtitle_sources
+        if TRANSCRIPT_SOURCE_YTDLP not in config.subtitle_sources:
+            return panel_enabled
+        _, code = fetch_ytdlp_subtitle(
+            video_id, context, ("zh-Hans", "zh-Hant", "zh", "en"), subtitle_limiter(),
+            cookies_file, cookies_from_browser, True,
+        )
+        return bool(code) or panel_enabled
 
     subtitle_text, language = acquire_subtitle_text(
         video_id, context, config, cookies_file, cookies_from_browser
@@ -1507,6 +1451,8 @@ def process_all_channels(
 
     total_processed = 0
     for idx, ch in enumerate(channels, 1):
+        if subtitles_paused(subtitle_limiter()):
+            break
         ch_url = ch['url']
         ch_limit = ch['limit']
 
@@ -1526,6 +1472,8 @@ def process_all_channels(
 
         processed = 0
         for video in videos:
+            if subtitles_paused(subtitle_limiter()):
+                break
             if process_video(
                 video,
                 context,
@@ -1617,6 +1565,8 @@ def main() -> None:
     print(f"🎬 {context.name} 视频摘要工具")
     print("=" * 50)
 
+    if subtitles_paused(subtitle_limiter()):
+        return
     videos = get_channel_videos(args.channel, args.limit, cookies_file, cookies_from_browser)
 
     if not videos:
@@ -1625,6 +1575,8 @@ def main() -> None:
 
     processed = 0
     for video in videos:
+        if subtitles_paused(subtitle_limiter()):
+            break
         if process_video(
             video,
             context,

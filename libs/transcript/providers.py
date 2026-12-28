@@ -15,6 +15,7 @@ from typing import Callable, List, Optional, Sequence, Tuple
 from libs.config import ChannelContext, SubtitleOption
 from libs.transcript.cookie import build_cookie_args
 from libs.transcript.limiter import EgressLimiter
+from libs.transcript.parsing import parse_available_subtitles
 
 
 class FetchStatus(str, Enum):
@@ -54,15 +55,34 @@ def _run(cmd: List[str]) -> Tuple[int, str]:
 def classify_output(returncode: int, output: str) -> FetchStatus:
     """Map a yt-dlp invocation to a typed failure instead of a bare None."""
     lowered = output.lower()
-    if "sign in to confirm" in lowered or "po token" in lowered or "please log in" in lowered:
-        return FetchStatus.BLOCKED
     if "http error 429" in lowered or "too many requests" in lowered:
         return FetchStatus.RATE_LIMITED
+    if "sign in to confirm" in lowered or "po token" in lowered or "please log in" in lowered:
+        return FetchStatus.BLOCKED
     if "no subtitles" in lowered:
         return FetchStatus.NO_CAPTIONS
-    if returncode == 0 and "writing video subtitles" in lowered:
+    if returncode == 0 and ("writing video subtitles" in lowered or "writing subtitles to:" in lowered):
         return FetchStatus.OK
     return FetchStatus.TRANSIENT
+
+
+def discover_tracks(
+    video_id: str,
+    limiter: EgressLimiter,
+    cookies_file: Optional[str],
+    cookies_from_browser: Optional[str],
+) -> List[SubtitleOption]:
+    if limiter.wait_seconds():
+        return []
+    code, output = _run([
+        "yt-dlp", *build_cookie_args(cookies_file, cookies_from_browser),
+        "--list-subs", "--extractor-retries", "0",
+        f"https://www.youtube.com/watch?v={video_id}",
+    ])
+    if classify_output(code, output) == FetchStatus.RATE_LIMITED:
+        limiter.record_rate_limit()
+        return []
+    return parse_available_subtitles(output) if code == 0 else []
 
 
 def original_auto_language(code: str) -> Optional[str]:
@@ -114,7 +134,8 @@ def build_download_command(
         "yt-dlp",
         *build_cookie_args(cookies_file, cookies_from_browser),
         "--write-auto-subs" if option.is_auto else "--write-subs",
-        "--sub-langs", option.code,
+        "--sub-langs", option.code, "--sub-format", "vtt",
+        "--retries", "0", "--extractor-retries", "0",
         "--skip-download",
         "--remote-components", "ejs:github",
     ]
