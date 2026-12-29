@@ -40,6 +40,11 @@ class FetchResult:
 
 
 Runner = Callable[[List[str]], Tuple[int, str]]
+AUTH_REQUIRED_MARKERS = (
+    "sign in to confirm", "sign in to verify", "please sign in", "please log in",
+    "login required", "authentication required", "po token",
+    "cookies required", "cookies are required", "requires cookies", "use --cookies",
+)
 
 
 def _run(cmd: List[str]) -> Tuple[int, str]:
@@ -57,7 +62,7 @@ def classify_output(returncode: int, output: str) -> FetchStatus:
     lowered = output.lower()
     if "http error 429" in lowered or "too many requests" in lowered:
         return FetchStatus.RATE_LIMITED
-    if "sign in to confirm" in lowered or "po token" in lowered or "please log in" in lowered:
+    if any(marker in lowered for marker in AUTH_REQUIRED_MARKERS):
         return FetchStatus.BLOCKED
     if "no subtitles" in lowered:
         return FetchStatus.NO_CAPTIONS
@@ -71,18 +76,22 @@ def discover_tracks(
     limiter: EgressLimiter,
     cookies_file: Optional[str],
     cookies_from_browser: Optional[str],
-) -> List[SubtitleOption]:
+) -> Tuple[FetchStatus, List[SubtitleOption]]:
     if limiter.wait_seconds():
-        return []
+        return FetchStatus.RATE_LIMITED, []
     code, output = _run([
         "yt-dlp", *build_cookie_args(cookies_file, cookies_from_browser),
         "--list-subs", "--extractor-retries", "0",
         f"https://www.youtube.com/watch?v={video_id}",
     ])
-    if classify_output(code, output) == FetchStatus.RATE_LIMITED:
+    status = classify_output(code, output)
+    if status == FetchStatus.RATE_LIMITED:
         limiter.record_rate_limit()
-        return []
-    return parse_available_subtitles(output) if code == 0 else []
+        return status, []
+    if code != 0:
+        return status, []
+    options = parse_available_subtitles(output)
+    return (FetchStatus.OK if options else FetchStatus.NO_CAPTIONS), options
 
 
 def original_auto_language(code: str) -> Optional[str]:

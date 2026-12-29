@@ -470,6 +470,7 @@ def run_cli(module, argv, engines_path):
     exit_code = 0
     with tempfile.TemporaryDirectory() as tmpdir:
         env = {
+            "PYTHON_DOTENV_DISABLED": "1",
             "YOUTUMD_ENGINES_FILE": str(engines_path),
             "YTSUBMD_BASE_DIR": tmpdir,
         }

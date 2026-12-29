@@ -1150,6 +1150,15 @@ def fetch_panel_subtitle(video_id: str, youtube_base_url: str, limiter: EgressLi
     return text, detect_language(text)
 
 
+def report_ytdlp_failure(status: FetchStatus) -> None:
+    if status == FetchStatus.BLOCKED:
+        print("   ⚠️ yt-dlp 字幕请求受阻：YouTube 需要登录或身份验证，请检查 --cookies-file 或 --cookies-from-browser")
+    elif status == FetchStatus.NO_CAPTIONS:
+        print("   ⚠️ yt-dlp 无可用字幕")
+    else:
+        print("   ⚠️ yt-dlp 字幕请求失败，请稍后重试")
+
+
 def fetch_ytdlp_subtitle(
     video_id: str,
     context: ChannelContext,
@@ -1159,8 +1168,11 @@ def fetch_ytdlp_subtitle(
     cookies_from_browser: Optional[str],
     dry_run: bool,
 ) -> Tuple[str, str]:
-    options = discover_tracks(video_id, limiter, cookies_file, cookies_from_browser)
+    status, options = discover_tracks(video_id, limiter, cookies_file, cookies_from_browser)
     if subtitles_paused(limiter):
+        return "", ""
+    if status != FetchStatus.OK:
+        report_ytdlp_failure(status)
         return "", ""
     if dry_run:
         candidates = candidate_options(options, preferred)
@@ -1172,6 +1184,7 @@ def fetch_ytdlp_subtitle(
         print(f"   ⚠️ YouTube 限流（429），当前出口暂停 {result.retry_after} 秒")
         return "", ""
     if not result.text_path:
+        report_ytdlp_failure(result.status)
         return "", ""
     try:
         return prepare_subtitle_text(result.text_path), result.provider
@@ -1316,7 +1329,8 @@ def process_video(
         video_id, context, config, cookies_file, cookies_from_browser
     )
     if not subtitle_text:
-        print(f"   ⚠️ 无可用字幕")
+        if TRANSCRIPT_SOURCE_YTDLP not in config.subtitle_sources:
+            print("   ⚠️ 未获取到面板字幕")
         return False
 
     formatted_subtitle_text = enhance_subtitle_text(chinese_title, subtitle_text, config)

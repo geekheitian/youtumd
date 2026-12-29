@@ -36,6 +36,8 @@ class RuntimeConfig:
 
 
 def load_dotenv(dotenv_path: Optional[Path] = None) -> None:
+    if dotenv_path is None and os.environ.get("PYTHON_DOTENV_DISABLED") == "1":
+        return
     candidates = []
     if dotenv_path:
         candidates.append(dotenv_path)

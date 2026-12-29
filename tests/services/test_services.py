@@ -205,12 +205,9 @@ class SummaryServiceTests(unittest.TestCase):
         )
         svc = YouTubeSummaryService(config)
 
-        with mock.patch.dict(os.environ, {}, clear=True):
-            with mock.patch(
-                "urllib.request.urlopen", side_effect=Exception("no network")
-            ):
-                with self.assertRaises(ValueError) as ctx:
-                    svc.generate_summary("Test Title", "test123", "字幕内容")
+        with mock.patch.dict(os.environ, {"YOUTUMD_ENGINES_FILE": os.devnull}, clear=True):
+            with self.assertRaises(ValueError) as ctx:
+                svc.generate_summary("Test Title", "test123", "字幕内容")
         self.assertIn("test123", str(ctx.exception))
 
 
