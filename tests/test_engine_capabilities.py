@@ -1,9 +1,11 @@
 """End-to-end capability routing tests through a stubbed OpenAI-compatible endpoint."""
 
+import io
 import json
 import os
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest import mock
 
@@ -319,6 +321,46 @@ title = "test-engine"
         self.assertIsNone(translated)
         self.assertEqual(title, "Original Title")
         mock_urlopen.assert_not_called()
+
+    @mock.patch("urllib.request.urlopen")
+    def test_primary_429_falls_back_to_secondary_profile(self, mock_urlopen):
+        fallback_file = """
+[engines.primary]
+kind = "openai"
+base_url = "https://primary.example.test/v1"
+model = "primary-model"
+api_key = "primary-key"
+
+[engines.backup]
+kind = "openai"
+base_url = "https://backup.example.test/v1"
+model = "backup-model"
+api_key = "backup-key"
+
+[capabilities]
+title = ["primary", "backup"]
+"""
+        rate_limit_error = urllib.error.HTTPError(
+            "https://primary.example.test/v1/chat/completions",
+            429,
+            "Too Many Requests",
+            {},
+            io.BytesIO(b'{"error":{"code":"weekly_credit_limit"}}'),
+        )
+        mock_urlopen.side_effect = [rate_limit_error, FakeResponse("中文标题")]
+        with tempfile.TemporaryDirectory() as tmpdir:
+            engines_file = self.open_engines_file(tmpdir, fallback_file)
+            with mock.patch.dict(
+                os.environ, {"YOUTUMD_ENGINES_FILE": engines_file}, clear=True
+            ):
+                translated = tool.translate_to_chinese("English Title")
+        self.assertEqual(translated, "中文标题")
+        self.assertEqual(mock_urlopen.call_count, 2)
+        first_req = mock_urlopen.call_args_list[0].args[0]
+        second_req = mock_urlopen.call_args_list[1].args[0]
+        self.assertEqual(first_req.full_url, "https://primary.example.test/v1/chat/completions")
+        self.assertEqual(second_req.full_url, "https://backup.example.test/v1/chat/completions")
+        self.assertEqual(json.loads(second_req.data.decode("utf-8"))["model"], "backup-model")
 
 
 if __name__ == "__main__":

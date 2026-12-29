@@ -12,15 +12,14 @@ from libs.ai._utils import Completion, strip_reasoning_markup
 from libs.engines import EngineProfile
 
 
-def call_openai_result(
+def _call_single_profile(
     profile: EngineProfile,
     prompt: str,
     system_prompt: str,
     max_tokens: int,
     temperature: float,
-    timeout: int = 120,
+    timeout: int,
 ) -> Optional[Completion]:
-    """Call an OpenAI-compatible /chat/completions endpoint and return text plus finish_reason."""
     api_key = profile.text("api_key")
     if not api_key:
         return None
@@ -54,6 +53,36 @@ def call_openai_result(
     if data is None:
         return None
     return _parse_chat_completion(profile, data)
+
+
+def call_openai_result(
+    profile: EngineProfile,
+    prompt: str,
+    system_prompt: str,
+    max_tokens: int,
+    temperature: float,
+    timeout: int = 120,
+) -> Optional[Completion]:
+    """Call an OpenAI-compatible /chat/completions endpoint with optional fallback profiles."""
+    candidates = (profile, *profile.fallbacks)
+    previous_name: Optional[str] = None
+    for candidate in candidates:
+        if previous_name is not None:
+            print(
+                f"   ↪️ {previous_name} 不可用，切换备选档案 {candidate.name} / {candidate.text('model')}"
+            )
+        result = _call_single_profile(
+            profile=candidate,
+            prompt=prompt,
+            system_prompt=system_prompt,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            timeout=timeout,
+        )
+        if result is not None:
+            return result
+        previous_name = candidate.name
+    return None
 
 
 def call_openai(

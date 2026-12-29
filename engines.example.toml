@@ -29,6 +29,8 @@ capture_retries = 2
 network_timeout_seconds = 15
 
 [capabilities]
+# 每个能力支持单个档案名，也支持按优先级排列的备选列表（主档案 429 或异常时自动顺延），例如：
+# enhance = ["deepseek", "deepseek-alt"]
 enhance = "deepseek"
 summary = "deepseek"
 translate = "deepseek"

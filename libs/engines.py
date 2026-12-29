@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Mapping, Optional, Tuple, Union
 
@@ -87,6 +87,7 @@ class EngineProfile:
     name: str
     kind: str
     settings: Dict[str, object]
+    fallbacks: Tuple["EngineProfile", ...] = ()
 
     def has_text(self, field_name: str) -> bool:
         return bool(self.text(field_name).strip())
@@ -105,15 +106,36 @@ class EngineRegistry:
     profiles: Dict[str, EngineProfile]
     capabilities: Dict[str, str]
     source_path: Path
+    capability_chains: Dict[str, Tuple[str, ...]] = field(default_factory=dict)
 
     def get_profile(self, profile_name: str) -> Optional[EngineProfile]:
         return self.profiles.get(profile_name)
 
+    def profiles_for(self, capability: str) -> Tuple[EngineProfile, ...]:
+        chain = self.capability_chains.get(capability)
+        if chain is None:
+            profile_name = self.capabilities.get(capability, "").strip()
+            chain = (profile_name,) if profile_name else ()
+        resolved: List[EngineProfile] = []
+        for profile_name in chain:
+            profile = self.profiles.get(profile_name)
+            if profile is not None:
+                resolved.append(profile)
+        return tuple(resolved)
+
     def profile_for(self, capability: str) -> Optional[EngineProfile]:
-        profile_name = self.capabilities.get(capability, "").strip()
-        if not profile_name:
+        resolved = self.profiles_for(capability)
+        if not resolved:
             return None
-        return self.profiles.get(profile_name)
+        primary = resolved[0]
+        if len(resolved) == 1:
+            return primary
+        return EngineProfile(
+            name=primary.name,
+            kind=primary.kind,
+            settings=primary.settings,
+            fallbacks=resolved[1:],
+        )
 
 
 def resolve_engines_path(env: Optional[Mapping[str, str]] = None) -> Path:
@@ -141,9 +163,16 @@ def load_engines(
     if not isinstance(raw_capabilities, dict):
         raise ValueError(f"引擎配置 {engines_path} 的 [capabilities] 必须是表")
 
-    capabilities = _parse_capabilities(raw_capabilities, active_env)
+    capability_chains = _parse_capabilities(raw_capabilities, active_env)
+    capabilities = {
+        capability: (chain[0] if chain else "")
+        for capability, chain in capability_chains.items()
+    }
     bound_profile_names = {
-        profile_name for profile_name in capabilities.values() if profile_name
+        profile_name
+        for chain in capability_chains.values()
+        for profile_name in chain
+        if profile_name
     }
     # 未绑定的档案不参与加载：它们缺字段或类型错误不应阻塞无关能力。
     profiles = {
@@ -151,11 +180,12 @@ def load_engines(
         for name, raw_profile in raw_profiles.items()
         if name in bound_profile_names
     }
-    _validate_bindings(capabilities, profiles)
+    _validate_bindings(capability_chains, profiles)
     return EngineRegistry(
         profiles=profiles,
         capabilities=capabilities,
         source_path=engines_path,
+        capability_chains=capability_chains,
     )
 
 
@@ -178,9 +208,13 @@ def format_engine_bindings(registry: Optional[EngineRegistry] = None) -> str:
         if profile is None:
             lines.append(f"   ⚙️ 能力 {capability}: 未配置")
             continue
-        lines.append(
-            f"   ⚙️ 能力 {capability}: 档案 {profile.name} / 模型 {profile.text('model')}"
-        )
+        line = f"   ⚙️ 能力 {capability}: 档案 {profile.name} / 模型 {profile.text('model')}"
+        if profile.fallbacks:
+            fallback_desc = ", ".join(
+                f"{fb.name} / {fb.text('model')}" for fb in profile.fallbacks
+            )
+            line += f" (备选: {fallback_desc})"
+        lines.append(line)
     return "\n".join(lines)
 
 
@@ -372,38 +406,58 @@ def _apply_local_asr_env_overrides(
             ) from error
 
 
+def _parse_capability_chain(capability: str, raw_value: object) -> Tuple[str, ...]:
+    if isinstance(raw_value, str):
+        cleaned = raw_value.strip()
+        return (cleaned,) if cleaned else ()
+    if isinstance(raw_value, list):
+        chain: List[str] = []
+        for item in raw_value:
+            if not isinstance(item, str) or not item.strip():
+                raise ValueError(f"能力 {capability} 的绑定列表元素必须是非空档案名字符串")
+            name = item.strip()
+            if name not in chain:
+                chain.append(name)
+        return tuple(chain)
+    raise ValueError(f"能力 {capability} 的绑定必须是档案名字符串或档案名列表")
+
+
 def _parse_capabilities(
     raw_capabilities: Mapping[str, object],
     env: Mapping[str, str],
-) -> Dict[str, str]:
-    capabilities: Dict[str, str] = {}
-    for capability, profile_name in raw_capabilities.items():
+) -> Dict[str, Tuple[str, ...]]:
+    capabilities: Dict[str, Tuple[str, ...]] = {}
+    for capability, profile_value in raw_capabilities.items():
         if capability not in ALL_CAPABILITIES:
             continue
-        if not isinstance(profile_name, str):
-            raise ValueError(f"能力 {capability} 的绑定必须是档案名字符串")
-        capabilities[capability] = profile_name.strip()
+        capabilities[capability] = _parse_capability_chain(capability, profile_value)
     for capability in ALL_CAPABILITIES:
         env_name = f"YOUTUMD_CAPABILITY_{capability.upper()}"
         env_profile = str(env.get(env_name, "")).strip()
         if env_profile:
-            capabilities[capability] = env_profile
+            parts = [part.strip() for part in env_profile.split(",") if part.strip()]
+            deduped: List[str] = []
+            for part in parts:
+                if part not in deduped:
+                    deduped.append(part)
+            capabilities[capability] = tuple(deduped)
     return capabilities
 
 
 def _validate_bindings(
-    capabilities: Mapping[str, str],
+    capability_chains: Mapping[str, Tuple[str, ...]],
     profiles: Mapping[str, EngineProfile],
 ) -> None:
-    for capability, profile_name in capabilities.items():
-        profile = profiles.get(profile_name)
-        if profile is None:
-            continue
+    for capability, chain in capability_chains.items():
         expected_kind = LOCAL_ASR_KIND if capability == CAPABILITY_TRANSCRIBE else OPENAI_KIND
-        if profile.kind != expected_kind:
-            raise ValueError(
-                f"能力 {capability} 绑定的档案 {profile_name} 类型为 {profile.kind}，应为 {expected_kind}"
-            )
+        for profile_name in chain:
+            profile = profiles.get(profile_name)
+            if profile is None:
+                continue
+            if profile.kind != expected_kind:
+                raise ValueError(
+                    f"能力 {capability} 绑定的档案 {profile_name} 类型为 {profile.kind}，应为 {expected_kind}"
+                )
 
 
 def _apply_env_string_fields(

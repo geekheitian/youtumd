@@ -340,6 +340,67 @@ summary = "deepseek"
         self.assertIn("deepseek-model", rendered)
         self.assertNotIn("sk-file", rendered)
 
+    def test_capability_fallback_chain_parsing_env_override_and_formatting(self):
+        content = (
+            OPENAI_PROFILE
+            + """
+[engines.backup]
+kind = "openai"
+base_url = "https://backup.example/v1"
+model = "backup-model"
+api_key = "sk-backup"
+
+[capabilities]
+summary = ["deepseek", "backup", "deepseek"]
+title = "deepseek"
+"""
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = write_engines(Path(tmpdir), content)
+            registry = load_engines(
+                env={"YOUTUMD_CAPABILITY_TITLE": "backup, deepseek"},
+                path=path,
+            )
+        self.assertEqual(registry.capabilities["summary"], "deepseek")
+        self.assertEqual(registry.capability_chains["summary"], ("deepseek", "backup"))
+        summary_profile = registry.profile_for("summary")
+        self.assertIsNotNone(summary_profile)
+        self.assertEqual(summary_profile.name, "deepseek")
+        self.assertEqual([fb.name for fb in summary_profile.fallbacks], ["backup"])
+
+        title_profile = registry.profile_for("title")
+        self.assertIsNotNone(title_profile)
+        self.assertEqual(title_profile.name, "backup")
+        self.assertEqual([fb.name for fb in title_profile.fallbacks], ["deepseek"])
+
+        rendered = format_engine_bindings(registry)
+        self.assertIn("备选: backup / backup-model", rendered)
+        self.assertNotIn("sk-backup", rendered)
+
+    def test_fallback_chain_rejects_invalid_kind_or_empty_entry(self):
+        bad_kind = (
+            OPENAI_PROFILE
+            + LOCAL_PROFILE
+            + """
+[capabilities]
+summary = ["deepseek", "local"]
+"""
+        )
+        bad_entry = (
+            OPENAI_PROFILE
+            + """
+[capabilities]
+summary = ["deepseek", ""]
+"""
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path_kind = write_engines(Path(tmpdir), bad_kind)
+            with self.assertRaises(ValueError):
+                load_engines(env={}, path=path_kind)
+            path_entry = write_engines(Path(tmpdir), bad_entry)
+            with self.assertRaises(ValueError):
+                load_engines(env={}, path=path_entry)
+
 
 if __name__ == "__main__":
     unittest.main()
