@@ -1203,6 +1203,7 @@ def acquire_subtitle_text(
     config: AppConfig,
     cookies_file: Optional[str],
     cookies_from_browser: Optional[str],
+    preferred: Tuple[str, ...] = ("zh-Hans", "zh-Hant", "zh", "en"),
 ) -> Tuple[str, str]:
     limiter = subtitle_limiter()
     for source in config.subtitle_sources:
@@ -1212,7 +1213,7 @@ def acquire_subtitle_text(
             text, language = fetch_panel_subtitle(video_id, config.youtube_base_url, limiter)
         elif source == TRANSCRIPT_SOURCE_YTDLP:
             text, language = fetch_ytdlp_subtitle(
-                video_id, context, ("zh-Hans", "zh-Hant", "zh", "en"), limiter,
+                video_id, context, preferred, limiter,
                 cookies_file, cookies_from_browser, False,
             )
         else:
@@ -1255,13 +1256,26 @@ def process_video_with_translate(
     limiter = subtitle_limiter()
     if subtitles_paused(limiter):
         return False
-    subtitle_text, language = fetch_ytdlp_subtitle(
-        video_id, context, ("en", "zh-Hans", "zh-Hant", "zh"), limiter,
-        cookies_file, cookies_from_browser, dry_run,
-    )
     if dry_run:
-        return bool(language)
+        panel_enabled = TRANSCRIPT_SOURCE_PANEL in config.subtitle_sources
+        if TRANSCRIPT_SOURCE_YTDLP not in config.subtitle_sources:
+            return panel_enabled
+        _, language = fetch_ytdlp_subtitle(
+            video_id, context, ("en", "zh-Hans", "zh-Hant", "zh"), limiter,
+            cookies_file, cookies_from_browser, True,
+        )
+        return bool(language) or panel_enabled
+    subtitle_text, language = acquire_subtitle_text(
+        video_id,
+        context,
+        config,
+        cookies_file,
+        cookies_from_browser,
+        preferred=("en", "zh-Hans", "zh-Hant", "zh"),
+    )
     if not subtitle_text:
+        if TRANSCRIPT_SOURCE_YTDLP not in config.subtitle_sources:
+            print("   ⚠️ 未获取到面板字幕")
         return False
 
     # 下载 en 字幕 → translate 能力翻译 → 中文摘要

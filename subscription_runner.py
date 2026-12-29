@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import os
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -36,6 +38,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument('--status-html', type=Path, default=STATUS_HTML_PATH, help='状态 HTML 输出路径')
     parser.add_argument('--write-status-only', action='store_true', help='仅重建状态 HTML，不执行订阅')
     parser.add_argument('--default-limit', type=int, default=config.default_limit, help='覆盖默认 limit（仅对未配置订阅生效）')
+    default_delay = float(os.environ.get('YOUTUMD_VIDEO_DELAY_SECONDS', '0') or '0')
+    parser.add_argument('--video-delay', type=float, default=default_delay, help='相邻处理视频之间的等待秒数（默认 0，防限流建议 10-15）')
     return parser.parse_args()
 
 
@@ -80,7 +84,13 @@ def recent_files(directory: Path, limit: int = 3) -> List[str]:
     return [str(path) for path in files[:limit]]
 
 
-def run_subscription(subscription: Subscription, config: shared.AppConfig, dry_run: bool, force: bool) -> Dict:
+def run_subscription(
+    subscription: Subscription,
+    config: shared.AppConfig,
+    dry_run: bool,
+    force: bool,
+    video_delay: float = 0.0,
+) -> Dict:
     adapter = get_adapter(subscription.platform)
     context = adapter.build_context(subscription, config)
     context.subtitles_dir.mkdir(parents=True, exist_ok=True)
@@ -111,11 +121,19 @@ def run_subscription(subscription: Subscription, config: shared.AppConfig, dry_r
     skipped = 0
     failed = 0
     last_error = ''
+    attempted = 0
     for video in videos:
+        if shared.subtitles_paused(shared.subtitle_limiter()):
+            last_error = '当前出口处于 429 冷却中，暂停后续视频'
+            break
         existing = adapter.find_existing_summary(video, subscription, context)
         if existing and not force:
             skipped += 1
             continue
+        if attempted > 0 and video_delay > 0 and not dry_run:
+            print(f'   ⏳ 防限流间隔 {video_delay:g} 秒...')
+            time.sleep(video_delay)
+        attempted += 1
         success = adapter.process_video(video, subscription, context, config, dry_run, force)
         if success:
             processed += 1
@@ -170,7 +188,10 @@ def main() -> None:
     if not args.all_subscriptions and len(subscriptions) > 1 and not args.name and not args.platform:
         print('⚠️ 未指定 --all-subscriptions，默认仍执行全部已启用订阅。')
 
-    results = [run_subscription(subscription, config, args.dry_run, args.force) for subscription in subscriptions]
+    results = [
+        run_subscription(subscription, config, args.dry_run, args.force, video_delay=max(0.0, args.video_delay))
+        for subscription in subscriptions
+    ]
     status = {
         'generated_at': datetime.now().isoformat(timespec='seconds'),
         'subscriptions': results,
