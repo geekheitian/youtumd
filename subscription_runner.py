@@ -9,7 +9,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from dotenv import load_dotenv
+from config.runtime import load_dotenv
 load_dotenv()  # 加载 .env 中的 DASHSCOPE_API_KEY 等变量
 
 import youtumd as shared
