@@ -96,6 +96,7 @@ from libs.ai import (
     preserves_enough_content,
     sanitize_summary_text,
     split_text_for_model,
+    switches_language_script,
     translate_subtitle_with_profile,
 )
 from libs.engines import (
@@ -868,16 +869,17 @@ def _correct_asr_chunk(
     label: str,
 ) -> Tuple[str, bool]:
     """纠错单个片段；失败、截断或过度压缩时只回退该片段原文。"""
-    prompt = f"""请将以下 ASR 自动转写文本整理成适合阅读的中文字幕正文。
+    prompt = f"""请将以下 ASR 自动转写文本整理成适合阅读的字幕正文。
 
 要求：
 1. 只做纠错与整理：修正明显的同音/近音识别错误、补全标点、修正断句、统一中英文大小写与空格。
-2. 严格保留原意，不要总结、不要删减关键事实、不要新增信息。
-3. 保持原有叙述顺序。
-4. 输出纯正文段落，不要标题、不要列表、不要说明、不要 <think>。
-5. 遇到明显的产品名、品牌名、术语、人名时，优先按"术语提示"纠正。
-6. 如果某个词无法确定，保留原词或使用最保守写法，不要强行猜测。
-7. 只处理当前文本本身，不要补写上下文。
+2. 严格保留输入文本的语言，禁止翻译或转换语种；混合语种内容按原样保留各语种。
+3. 专名、人名、地名、品牌名、术语保持原写法；上下文能明确判断的误拼按正确写法修正，无法确定时保留原词。
+4. 严格保留原意，不要总结、不要删减关键事实、不要新增信息。
+5. 保持原有叙述顺序。
+6. 输出纯正文段落，不要标题、不要列表、不要说明、不要 <think>。
+7. 遇到明显的产品名、品牌名、术语、人名时，优先按"术语提示"纠正。
+8. 只处理当前文本本身，不要补写上下文。
 
 视频标题：{title}
 
@@ -895,6 +897,9 @@ ASR 文本：
         print(format_truncation_warning(label, chunk, result.text, result.finish_reason))
         print(f"   ⚠️ {label} 纠错结果被截断，保留该片段原始文本")
         return chunk.strip(), False
+    if switches_language_script(chunk, result.text):
+        print(f"   ⚠️ {label} 纠错后语种改变，保留该片段原始文本")
+        return chunk.strip(), False
     if not preserves_enough_content(chunk, result.text, min_ratio=0.85):
         print(f"   ⚠️ {label} 纠错后信息量缩水，保留该片段原始文本")
         return chunk.strip(), False
@@ -909,7 +914,7 @@ def _request_asr_correction(
     return call_openai_result(
         profile=profile,
         prompt=prompt,
-        system_prompt='你是一个专业的中文视频字幕校对编辑。',
+        system_prompt='你是一个专业的字幕校对编辑。只做同语纠错与整理，不翻译、不改写语种。',
         max_tokens=CORRECTION_MAX_TOKENS,
         temperature=0.1,
         timeout=120,

@@ -43,6 +43,9 @@ All summary providers output structured Markdown with fixed sections:
 4. **temperature** - 0.1 for editing/translation/correction, 0.4 for summaries
 5. **truncation safety** - `detect_truncation()` and `preserves_enough_content()` decide when to retry split chunks or fall back to the original text
 6. **sanitization** - Strip reasoning markup and leaked prompt lines from model output
+7. **同语纠错** - `enhance` 在标点和分段请求中完成纠错。`enhance` 和 `correct` 均保留混合语种，检测到中日韩文字与拉丁字母的占比发生大幅变化时回退该块原文。显式翻译单独使用 `translate`。
+8. **摘要忠实度** - 摘要保留原文的数字、单位、程度和不确定性，避免根据不可见的画面推断事实。
+9. **摘要完整性** - 主引擎遇到 `finish_reason=length` 或疑似未写完的正文时，最多重试一次。请求失败直接进入已有回退流程。无句号的列表本身不触发重试。
 
 ## ANTI-PATTERNS
 

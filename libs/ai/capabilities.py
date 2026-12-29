@@ -4,15 +4,18 @@ from __future__ import annotations
 
 from typing import List, Optional
 
-from libs.ai import openai_client
-from libs.ai._utils import (
+from libs.ai import (
     RETRY_SPLIT_MIN_CHARS,
+    SUMMARY_FIDELITY_RULES,
     Completion,
+    openai_client,
     detect_truncation,
     format_truncation_warning,
     preserves_enough_content,
     sanitize_summary_text,
     split_text_for_model,
+    summary_is_complete,
+    switches_language_script,
 )
 from libs.engines import EngineProfile
 
@@ -50,27 +53,32 @@ def generate_summary_with_profile(
 5. 内容要去除口语重复和冗余表达，保留真正有信息量的观点
 6. 不要输出 YAML、不要重复视频标题、不要写额外前言或结尾说明
 7. 不要输出 <think>、推理过程、草稿或中间分析
+{SUMMARY_FIDELITY_RULES}
 
 视频标题：{title}
 
 字幕内容：
 {subtitle_text[:120000]}
 """
-    summary_text = openai_client.call_openai(
-        profile=profile,
-        prompt=prompt,
-        system_prompt="你是一个专业的视频内容分析师。",
-        max_tokens=SUMMARY_MAX_TOKENS,
-        temperature=0.4,
-    )
-    if not summary_text:
-        return None
-    cleaned = sanitize_summary_text(summary_text)
-    if not cleaned:
-        print(f"   ⚠️ {profile.name} 返回的摘要清洗后为空")
-        return None
-    print(f"   🤖 已使用 {profile.name} / {profile.text('model')} 生成摘要")
-    return cleaned
+    for attempt in range(2):
+        result = openai_client.call_openai_result(
+            profile=profile,
+            prompt=prompt,
+            system_prompt="你是一个专业的视频内容分析师。",
+            max_tokens=SUMMARY_MAX_TOKENS,
+            temperature=0.4,
+        )
+        if result is None:
+            return None
+        cleaned = sanitize_summary_text(result.text)
+        if summary_is_complete(cleaned, result.finish_reason):
+            print(f"   🤖 已使用 {profile.name} / {profile.text('model')} 生成摘要")
+            return cleaned
+        if attempt == 0:
+            print(f"   ⚠️ {profile.name} 摘要疑似截断，重试一次")
+            prompt += "\n请压缩篇幅，确保四节完整，每条可行动点写成完整句子并以句号结束。"
+    print(f"   ⚠️ {profile.name} 重试后摘要仍不完整，放弃使用")
+    return None
 
 
 def enhance_subtitle_text_with_profile(
@@ -127,6 +135,9 @@ def enhance_subtitle_chunk_with_profile(
         return None
 
     reason = detect_truncation(chunk, result.text, result.finish_reason)
+    if reason is None and switches_language_script(chunk, result.text):
+        print(f"   ⚠️ 字幕片段 {chunk_label} 增强后语种改变，保留原始片段")
+        return [chunk.strip()]
     if reason is None and preserves_enough_content(chunk, result.text):
         return [result.text]
     if reason is None:
@@ -147,14 +158,18 @@ def _request_chunk_enhancement(
     chunk: str,
 ) -> Optional[Completion]:
     """Ask the profile model to add punctuation and paragraph breaks to one chunk."""
-    prompt = f"""你是 YouTube 视频字幕处理助手。请对以下字幕内容进行两项处理：
+    prompt = f"""你是 YouTube 视频字幕处理助手。请对以下字幕内容进行三项处理：
 
 1. 添加标点符号（句号、逗号等）—— 原始字幕无标点，需恢复
 2. 根据语义分段，在段落之间加空行
+3. 修正上下文中能明确判断的识别错误（如同音/近音词、专名拼写、大小写）
 
 要求：
-- 严格保留所有原文词汇，不要改写、不要总结、不要删减
-- 只加标点和分段，不改变任何文字内容
+- 严格保留原文语言，禁止翻译或转换语种；混合语种内容按原样保留各语种
+- 根据上下文检查同音误字和固定搭配，保留原文字形（简体或繁体）和数字单位
+- 除明确的识别错误外，保留原文词汇，不要改写、不要总结、不要删减
+- 专名、人名、地名、品牌名、术语按常见或上下文确定的写法修正，无法确定时保留原词
+- 只做标点、分段和明确的同语纠错，不新增原文没有的信息
 - 如果原文有明显的分段意图，使用空行分隔
 - 输入行首若带时间轴或序号，必须原样保留该标记与行序
 - 输出纯处理后的文本，不要加任何说明或标记
@@ -167,7 +182,7 @@ def _request_chunk_enhancement(
     return openai_client.call_openai_result(
         profile=profile,
         prompt=prompt,
-        system_prompt="你是一个专业的字幕处理助手。只做标点恢复和分段，不做任何内容修改。",
+        system_prompt="你是一个专业的字幕处理助手。只做标点恢复、分段和明确的同语识别纠错，不做翻译或内容改写。",
         max_tokens=ENHANCE_MAX_TOKENS,
         temperature=0.1,
     )
@@ -203,6 +218,10 @@ def _retry_truncated_chunk(
                 )
             )
             return None
+        if switches_language_script(smaller_chunk, result.text):
+            print(f"   ⚠️ 字幕片段 {nested_label} 增强后语种改变，保留原始片段")
+            retried_parts.append(smaller_chunk.strip())
+            continue
         if not preserves_enough_content(smaller_chunk, result.text):
             print(f"   ⚠️ 字幕片段 {nested_label} 增强后信息量缩水明显，保留原始片段")
             retried_parts.append(smaller_chunk.strip())

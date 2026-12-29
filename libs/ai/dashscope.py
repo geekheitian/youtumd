@@ -3,7 +3,7 @@
 import os
 from typing import Optional
 
-from libs.ai._utils import sanitize_summary_text
+from libs.ai import SUMMARY_FIDELITY_RULES, sanitize_summary_text, summary_is_complete
 
 
 def generate_summary_with_dashscope(subtitle_text: str) -> Optional[str]:
@@ -20,7 +20,7 @@ def generate_summary_with_dashscope(subtitle_text: str) -> Optional[str]:
         return None
 
     dashscope.api_key = api_key
-    prompt = """你是一个专业的视频内容分析师。请根据以下字幕内容生成适合 Obsidian 保存的结构化中文笔记。
+    prompt = f"""你是一个专业的视频内容分析师。请根据以下字幕内容生成适合 Obsidian 保存的结构化中文笔记。
 
 要求：
 1. 总长度控制在 500-900 字
@@ -34,9 +34,10 @@ def generate_summary_with_dashscope(subtitle_text: str) -> Optional[str]:
 5. 去除口语重复与冗余表达，保留真正有信息量的观点
 6. 不要输出 YAML、不要重复视频标题、不要写额外前言或结尾说明
 7. 不要输出 <think>、推理过程、草稿或中间分析
+{SUMMARY_FIDELITY_RULES}
 
 字幕内容：
-""" + subtitle_text + """
+{subtitle_text}
 
 请生成结构化摘要："""
 
@@ -55,21 +56,16 @@ def generate_summary_with_dashscope(subtitle_text: str) -> Optional[str]:
         print(f"   ⚠️ DashScope 调用失败: {response.message}")
         return None
 
-    if hasattr(response.output, 'text'):
-        summary_text = response.output.text
-    elif response.output and response.output.choices:
-        summary_text = response.output.choices[0].message.content
+    output = response.output
+    if getattr(output, 'choices', None):
+        output = output.choices[0]
+        summary_text = output.message.content
     else:
-        summary_text = str(response.output)
+        summary_text = getattr(output, 'text', '')
 
-    summary_text = summary_text.strip()
-    if not summary_text:
-        print("   ⚠️ DashScope 返回的摘要为空")
-        return None
-
-    summary_text = sanitize_summary_text(summary_text)
-    if not summary_text:
-        print("   ⚠️ DashScope 返回的摘要清洗后为空")
+    summary_text = sanitize_summary_text(summary_text or '')
+    if not summary_is_complete(summary_text, getattr(output, 'finish_reason', '')):
+        print("   ⚠️ DashScope 返回的摘要为空或疑似截断")
         return None
 
     print("   🤖 已使用 DashScope 生成摘要")
